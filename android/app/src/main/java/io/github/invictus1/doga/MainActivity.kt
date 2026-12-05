@@ -1,0 +1,315 @@
+package io.github.invictus1.doga
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import android.view.MotionEvent
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.ViewConfiguration
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
+import java.io.File
+import kotlin.math.abs
+
+/**
+ * The whole app is one SurfaceView: mpv draws the video and Dōga's UI (the same UI script as
+ * on Windows) into it. This activity only does what needs Android: the Surface, touch, the
+ * file picker, permissions and the activity lifecycle.
+ */
+class MainActivity : Activity(), SurfaceHolder.Callback {
+    private lateinit var view: SurfaceView
+    private val main = Handler(Looper.getMainLooper())
+    private var started = false
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        view = SurfaceView(this)
+        setContentView(view)
+        immersive()
+        view.holder.addCallback(this)
+        view.setOnTouchListener { _, e -> touch(e); true }
+
+        val ui = unpackUi()
+        val data = File(filesDir, "data")
+        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, filesOf(intent))
+        if (err != null) {
+            android.widget.Toast.makeText(this, "Dōga could not start: $err", android.widget.Toast.LENGTH_LONG).show()
+            finish()
+            return
+        }
+        started = true
+        // Back goes to the UI script first: it closes what is open, or says "back" to leave.
+        // (Android 16+ no longer calls onBackPressed for apps that target it.)
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
+        Thread({
+            while (true) {
+                val ev = Native.nextEvent() ?: break
+                main.post { onCoreEvent(ev) }
+            }
+        }, "doga-java-events").start()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        // "Open with Dōga" while it is already open: play it in this window
+        filesOf(intent).forEachIndexed { i, f -> Native.cmd("loadfile", f, if (i == 0) "replace" else "append") }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) immersive()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // nobody is watching: pause (the position is saved on quit as usual)
+        if (started) Native.cmd("set", "pause", "yes")
+    }
+
+    private val backCallback = OnBackInvokedCallback { Native.cmd("script-message-to", "doga", "doga-back") }
+
+    private fun onCoreEvent(ev: String) {
+        when {
+            ev == "open" -> pickFiles()
+            ev == "back" -> moveTaskToBack(true)
+            ev == "quit" -> finishAndRemoveTask()
+            ev.startsWith("url ") -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
+        }
+    }
+
+    // Fullscreen: the bars come back with a swipe from the edge and leave again by themselves.
+    private fun immersive() {
+        window.insetsController?.let {
+            it.hide(WindowInsets.Type.systemBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    // ---------------------------------------------------------------- Surface
+
+    override fun surfaceCreated(holder: SurfaceHolder) = Native.attach(holder.surface)
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, w: Int, h: Int) = Native.resize(w, h)
+    override fun surfaceDestroyed(holder: SurfaceHolder) = Native.detach()
+
+    // ---------------------------------------------------------------- Touch
+    // The UI script works with a mouse. A touch only becomes one once it is clear what it is:
+    // a tap is a click where the finger lifted, a sideways drag holds the button down from where
+    // it started (the seek bar, the volume), an up-and-down swipe scrolls the list under it
+    // (settings, playlist) and a long press is a right click (the menu).
+
+    private enum class T { NONE, PENDING, DRAG, SCROLL, LONG }
+    private var t = T.NONE
+    private var x0 = 0f
+    private var y0 = 0f
+    private var lastY = 0f
+    private val slop by lazy { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
+    private val longPress = Runnable {
+        if (t == T.PENDING) {
+            t = T.LONG
+            Native.cmd("keypress", "MBTN_RIGHT")
+        }
+    }
+
+    private fun mouse(x: Float, y: Float) = Native.cmd("mouse", x.toInt().toString(), y.toInt().toString())
+
+    // A finger is not a pointer that stays: once it lifts (and the click is in), nothing is hovered.
+    private val pointerAway = Runnable { Native.cmd("mouse", "-1", "-1") }
+
+    private fun scroll(y: Float) {
+        val dy = (y - lastY).toInt()
+        if (dy == 0) return
+        lastY += dy
+        Native.cmd("script-message-to", "doga", "doga-scroll", dy.toString())
+    }
+
+    private fun touch(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                main.removeCallbacks(pointerAway)
+                t = T.PENDING
+                x0 = e.x; y0 = e.y
+                mouse(e.x, e.y)
+                main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+            }
+            MotionEvent.ACTION_MOVE -> when (t) {
+                T.PENDING -> if (abs(e.x - x0) > slop || abs(e.y - y0) > slop) {
+                    main.removeCallbacks(longPress)
+                    if (abs(e.y - y0) > abs(e.x - x0)) {
+                        t = T.SCROLL
+                        mouse(x0, y0) // what is under the finger decides what scrolls
+                        lastY = y0
+                        scroll(e.y)
+                    } else {
+                        t = T.DRAG
+                        mouse(x0, y0)
+                        Native.cmd("keydown", "MBTN_LEFT")
+                        mouse(e.x, e.y)
+                    }
+                }
+                T.DRAG -> mouse(e.x, e.y)
+                T.SCROLL -> scroll(e.y)
+                else -> {}
+            }
+            MotionEvent.ACTION_UP -> {
+                main.removeCallbacks(longPress)
+                when (t) {
+                    T.PENDING -> {
+                        mouse(e.x, e.y)
+                        Native.cmd("keydown", "MBTN_LEFT")
+                        Native.cmd("keyup", "MBTN_LEFT")
+                    }
+                    T.DRAG -> {
+                        mouse(e.x, e.y)
+                        Native.cmd("keyup", "MBTN_LEFT")
+                    }
+                    else -> {}
+                }
+                t = T.NONE
+                main.postDelayed(pointerAway, 150)
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                main.removeCallbacks(longPress)
+                if (t == T.DRAG) Native.cmd("keyup", "MBTN_LEFT")
+                t = T.NONE
+                main.postDelayed(pointerAway, 150)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- Files
+
+    private val pickRequest = 1
+    private val permRequest = 2
+
+    private fun pickFiles() {
+        // open by path where Android allows it (resume, series and subtitles need the real file)
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.READ_MEDIA_VIDEO), permRequest)
+            return
+        }
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "video/*"
+            putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "application/x-matroska", "application/octet-stream"))
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        @Suppress("DEPRECATION")
+        startActivityForResult(i, pickRequest)
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (code == permRequest) {
+            // either way: without it, files still open (by handle, without the folder around them)
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "video/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            @Suppress("DEPRECATION")
+            startActivityForResult(i, pickRequest)
+        }
+    }
+
+    @Deprecated("Activity without AndroidX")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(code, result, data)
+        if (code != pickRequest || result != RESULT_OK || data == null) return
+        val uris = mutableListOf<Uri>()
+        data.clipData?.let { c -> for (i in 0 until c.itemCount) uris += c.getItemAt(i).uri }
+        if (uris.isEmpty()) data.data?.let { uris += it }
+        uris.mapNotNull { open(it) }.forEachIndexed { i, f ->
+            Native.cmd("loadfile", f, if (i == 0) "replace" else "append")
+        }
+    }
+
+    private fun filesOf(intent: Intent?): Array<String> {
+        if (intent?.action != Intent.ACTION_VIEW) return emptyArray()
+        return listOfNotNull(intent.data?.let { open(it) }).toTypedArray()
+    }
+
+    /** What mpv opens for this URI: the file's path when it is readable, otherwise a handle. */
+    private fun open(uri: Uri): String? {
+        pathOf(uri)?.let { if (File(it).canRead()) return it }
+        return try {
+            contentResolver.openFileDescriptor(uri, "r")?.let { "fdclose://${it.detachFd()}" }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun pathOf(uri: Uri): String? {
+        if (uri.scheme == "file") return uri.path
+        try {
+            if (DocumentsContract.isDocumentUri(this, uri)) {
+                val id = DocumentsContract.getDocumentId(uri)
+                when (uri.authority) {
+                    "com.android.externalstorage.documents" -> {
+                        val parts = id.split(":", limit = 2)
+                        if (parts.size == 2) {
+                            val root = if (parts[0] == "primary") Environment.getExternalStorageDirectory().path else "/storage/${parts[0]}"
+                            return "$root/${parts[1]}"
+                        }
+                    }
+                    "com.android.providers.downloads.documents" ->
+                        if (id.startsWith("raw:")) return id.removePrefix("raw:")
+                    "com.android.providers.media.documents" -> {
+                        val parts = id.split(":", limit = 2)
+                        if (parts.size == 2) return dataColumn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, parts[1])
+                    }
+                }
+            }
+            if (uri.authority == "media" || uri.authority == MediaStore.AUTHORITY) return dataColumn(uri, null)
+        } catch (e: Exception) {
+        }
+        return null
+    }
+
+    @Suppress("DEPRECATION")
+    private fun dataColumn(uri: Uri, id: String?): String? {
+        val sel = if (id != null) "${MediaStore.MediaColumns._ID}=?" else null
+        val args = if (id != null) arrayOf(id) else null
+        contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.DATA), sel, args, null)?.use { c ->
+            if (c.moveToFirst()) return c.getString(0)
+        }
+        return null
+    }
+
+    // ---------------------------------------------------------------- UI files
+
+    /** The UI script and fonts live in the APK; mpv reads them from disk, so copy them out once per version. */
+    private fun unpackUi(): File {
+        val dir = File(filesDir, "ui")
+        val stamp = File(dir, ".version")
+        val version = packageManager.getPackageInfo(packageName, 0).let { "${it.longVersionCode}-${it.lastUpdateTime}" }
+        if (stamp.isFile && stamp.readText() == version) return dir
+        fun copy(asset: String, to: File) {
+            val list = assets.list(asset) ?: emptyArray()
+            if (list.isEmpty()) {
+                to.parentFile?.mkdirs()
+                assets.open(asset).use { i -> to.outputStream().use { o -> i.copyTo(o) } }
+            } else {
+                to.mkdirs()
+                for (n in list) copy("$asset/$n", File(to, n))
+            }
+        }
+        copy("ui", dir)
+        stamp.writeText(version)
+        return dir
+    }
+}

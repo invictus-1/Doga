@@ -1,0 +1,152 @@
+//! Host logic shared by the Windows app and the Android app: what the UI script asks of the
+//! host that isn't about windows or the OS (series playlists, the next episode, settings).
+
+use std::path::Path;
+
+use crate::mpv::Mpv;
+use crate::series;
+
+/// settings.json as the UI script wrote it, spaces removed, for the simple `"key":value` checks
+/// the host does. Falls back to the previous copy if the file is missing or was cut short.
+pub fn read_settings(data: &Path) -> String {
+    for name in ["settings.json", "settings.json.bak"] {
+        let s = std::fs::read_to_string(data.join(name)).unwrap_or_default().replace(' ', "");
+        let t = s.trim();
+        if t.starts_with('{') && t.ends_with('}') {
+            return s;
+        }
+    }
+    String::new()
+}
+
+/// One value inside mpv's comma-separated `script-opts`, length-quoted (`%n%text`) so a path
+/// with a comma or quote in it arrives whole.
+pub fn opt_quote(v: &str) -> String {
+    format!("%{}%{}", v.len(), v)
+}
+
+/// When a single file is opened, fill the playlist with the rest of its series.
+pub fn on_file_loaded(m: &Mpv, data: &Path) {
+    let t0 = std::time::Instant::now();
+    fill_playlist(m, data);
+    if cfg!(debug_assertions) && std::env::var_os("DOGA_MSG_LEVEL").is_some() {
+        eprintln!("[doga] playlist filled in {:.1} ms", t0.elapsed().as_secs_f64() * 1000.0);
+    }
+}
+
+pub fn fill_playlist(m: &Mpv, data: &Path) {
+    // Settings › General › "Build the playlist from the folder"
+    if read_settings(data).contains("\"autoplaylist\":false") {
+        return;
+    }
+    let count: usize = m.get_prop("playlist-count").and_then(|s| s.parse().ok()).unwrap_or(0);
+    let Some(path) = m.get_prop("path") else { return };
+    let file = Path::new(&path);
+    if count != 1 || !file.is_file() {
+        return;
+    }
+    // A list the user trimmed down to one entry (playlist panel › Remove from playlist) stays as
+    // it is. The UI notes the newest entry id at the time of a removal; only a file opened
+    // afresh, which gets a newer id, is filled in again.
+    // (user-data comes back as JSON, so the UI's string arrives in quotes)
+    let num = |name: &str| m.get_prop(name).and_then(|s| s.trim_matches('"').parse::<f64>().ok());
+    let trimmed = num("user-data/doga/trimmed").unwrap_or(-1.0);
+    let id = num("playlist/0/id").unwrap_or(f64::MAX);
+    if id <= trimmed {
+        return;
+    }
+    let Some(s) = series::detect(file) else {
+        // no series: the folder is only counted for the playlist's footer
+        let dir_total = file
+            .parent()
+            .and_then(|d| std::fs::read_dir(d).ok())
+            .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| series::is_video(&e.path())).count())
+            .unwrap_or(1);
+        publish_series(m, None, dir_total, &[(path.clone(), String::new())]);
+        return;
+    };
+    let mut entries = Vec::with_capacity(s.files.len());
+    for (i, f) in s.files.iter().enumerate() {
+        let fs = f.to_string_lossy().into_owned();
+        if i == s.current {
+            entries.push((path.clone(), s.labels[i].clone()));
+            continue;
+        }
+        if i < s.current {
+            // insert before the playing file, keeping order
+            if m.command(&["loadfile", &fs, "insert-at", &i.to_string()]).is_err() {
+                let _ = m.command(&["loadfile", &fs, "append"]);
+                let last = m.get_prop("playlist-count").unwrap_or_default();
+                let last: usize = last.parse().unwrap_or(1);
+                let _ = m.command(&["playlist-move", &(last - 1).to_string(), &i.to_string()]);
+            }
+        } else {
+            let _ = m.command(&["loadfile", &fs, "append"]);
+        }
+        entries.push((fs, s.labels[i].clone()));
+    }
+    publish_series(m, Some(&s.name), s.total, &entries);
+}
+
+/// Hand the detection result to the UI script as JSON in user-data/doga/series.
+pub fn publish_series(m: &Mpv, name: Option<&str>, total: usize, entries: &[(String, String)]) {
+    let mut j = String::from("{");
+    j += &format!("\"name\":{},", name.map_or("null".to_string(), json_str));
+    j += &format!("\"matched\":{},\"total\":{},\"entries\":{{", entries.len(), total);
+    for (i, (p, l)) in entries.iter().enumerate() {
+        if i > 0 {
+            j.push(',');
+        }
+        j += &format!("{}:{}", json_str(p), json_str(l));
+    }
+    j += "}}";
+    m.set_prop("user-data/doga/series", &j);
+    let _ = m.command(&["script-message-to", "doga", "doga-series", &j]);
+}
+
+/// What follows `path` in its series, for the start screen's Continue row:
+/// `{"for":path,"name":series|null,"next":[[path,label],…]}`.
+pub fn publish_next(m: &Mpv, path: &str) {
+    let mut j = format!("{{\"for\":{},", json_str(path));
+    match Some(Path::new(path)).filter(|p| p.is_file()).and_then(series::detect) {
+        Some(s) => {
+            j += &format!("\"name\":{},\"next\":[", json_str(&s.name));
+            let after = s.files.iter().zip(&s.labels).skip(s.current + 1).take(300);
+            for (i, (f, l)) in after.enumerate() {
+                if i > 0 {
+                    j.push(',');
+                }
+                j += &format!("[{},{}]", json_str(&f.to_string_lossy()), json_str(l));
+            }
+            j += "]}";
+        }
+        None => j += "\"name\":null,\"next\":[]}",
+    }
+    let _ = m.command(&["script-message-to", "doga", "doga-next", &j]);
+}
+
+/// `"key":"value"` from flat JSON written by the UI script (simple values only).
+pub fn json_str_field(json: &str, key: &str) -> Option<String> {
+    let pat = format!("\"{key}\":\"");
+    let start = json.find(&pat)? + pat.len();
+    let end = json[start..].find('"')? + start;
+    Some(json[start..end].to_string())
+}
+
+pub fn json_str(s: &str) -> String {
+    let mut o = String::with_capacity(s.len() + 2);
+    o.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => o += "\\\"",
+            '\\' => o += "\\\\",
+            '\n' => o += "\\n",
+            '\r' => o += "\\r",
+            '\t' => o += "\\t",
+            c if (c as u32) < 0x20 => o += &format!("\\u{:04x}", c as u32),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
+}

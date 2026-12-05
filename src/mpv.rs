@@ -1,4 +1,4 @@
-//! Minimal libmpv binding, loaded at runtime from libmpv-2.dll.
+//! Minimal libmpv binding, loaded at runtime (libmpv-2.dll on Windows, libmpv.so on Android).
 //! Only the handful of client API calls the host needs.
 
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
@@ -74,6 +74,7 @@ struct Api {
     create: unsafe extern "C" fn() -> Handle,
     initialize: unsafe extern "C" fn(Handle) -> c_int,
     set_option_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
+    set_option: unsafe extern "C" fn(Handle, *const c_char, c_int, *mut c_void) -> c_int,
     set_property_string: unsafe extern "C" fn(Handle, *const c_char, *const c_char) -> c_int,
     get_property_string: unsafe extern "C" fn(Handle, *const c_char) -> *mut c_char,
     command: unsafe extern "C" fn(Handle, *mut *const c_char) -> c_int,
@@ -118,6 +119,7 @@ impl Mpv {
             create: sym!("mpv_create"),
             initialize: sym!("mpv_initialize"),
             set_option_string: sym!("mpv_set_option_string"),
+            set_option: sym!("mpv_set_option"),
             set_property_string: sym!("mpv_set_property_string"),
             get_property_string: sym!("mpv_get_property_string"),
             command: sym!("mpv_command"),
@@ -145,6 +147,17 @@ impl Mpv {
     pub fn opt(&self, name: &str, value: &str) {
         let (n, v) = (cstr(name), cstr(value));
         let rc = unsafe { (self.api.set_option_string)(self.h, n.as_ptr(), v.as_ptr()) };
+        if rc < 0 {
+            eprintln!("[doga] option {name}={value}: {}", self.err(rc));
+        }
+    }
+
+    /// An integer option (Android: `wid`, the global reference to the Surface to draw on).
+    #[allow(dead_code)]
+    pub fn opt_i64(&self, name: &str, value: i64) {
+        let n = cstr(name);
+        let mut v = value;
+        let rc = unsafe { (self.api.set_option)(self.h, n.as_ptr(), FMT_INT64, &mut v as *mut i64 as *mut c_void) };
         if rc < 0 {
             eprintln!("[doga] option {name}={value}: {}", self.err(rc));
         }

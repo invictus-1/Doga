@@ -13,6 +13,8 @@ local OPT = {
   hasfile = mp.get_opt('doga-hasfile') == 'yes',
   version = mp.get_opt('doga-version') or '',
   portable = mp.get_opt('doga-portable') == 'yes', -- running from an unzipped folder (no installer)
+  android = mp.get_opt('doga-platform') == 'android',
+  scale = tonumber(mp.get_opt('doga-scale') or ''), -- Android: the screen's density (mpv can't see it there)
 }
 package.path = OPT.uidir .. '/?.lua;' .. package.path
 local K = require 'kit'
@@ -647,6 +649,7 @@ end
 local function controls_visible(now)
   if st.idle then return false end
   if st.drag or st.menu or st.cm or st.paused or st.info then return true end
+  if OPT.android then return now < (st.touch_until or 0) end -- touch: a tap shows them for a while
   if not st.inside then return false end
   if now - st.last_move < 1.5 then return true end
   local vw = st.w - panel_w()
@@ -887,7 +890,7 @@ local function draw_bar(vw)
   txt(x, cy, now_s .. (show_dur and ('{\\1c&H' .. T.muted .. '&}\\h/\\h' .. dur_s) or ''), { size = 13, mono = true, weight = 500, raw = true })
 
   local rx = vw - 16 * s
-  rx = rx - 40 * s; ibtn('full', rx, ry, st.fs and 'exitfull' or 'full')
+  if not OPT.android then rx = rx - 40 * s; ibtn('full', rx, ry, st.fs and 'exitfull' or 'full') end -- a phone is always fullscreen
   rx = rx - 40 * s; ibtn('playlist', rx, ry, 'list', { on = st.panel })
   rx = rx - 40 * s; ibtn('info', rx, ry, 'info', { on = st.info })
   if show_chips then
@@ -989,7 +992,7 @@ local function draw_panel()
     line2 = 'Series: ' .. st.series.name
   else
     line1 = n == 1 and '1 video' or (n .. ' videos')
-    line2 = n > 0 and 'Drag to reorder' or 'Open a file, or drop one here'
+    line2 = n > 0 and 'Drag to reorder' or (OPT.android and 'Open a file to start' or 'Open a file, or drop one here')
   end
   txt(x0 + 16 * s, fy + 18 * s, fit(line1, pw - 32 * s, 12 * s), { size = 12, color = T.muted })
   txt(x0 + 16 * s, fy + 37 * s, fit(line2, pw - 32 * s, 12 * s), { size = 12, color = T.ink })
@@ -1304,7 +1307,7 @@ local function draw_idle(vw)
   local bw = 620 * u
   local bh = bw * 0.6
   ctx:intro_blocks(t, { x = vw - bw, y = 0, w = bw, h = bh })
-  ctx:intro_hud(t, vw, h, u, 'DŌGA  //  動画 PLAYER', 'v' .. OPT.version .. '  ·  GPU-NEXT  ·  D3D11')
+  ctx:intro_hud(t, vw, h, u, 'DŌGA  //  動画 PLAYER', 'v' .. OPT.version .. '  ·  GPU-NEXT  ·  ' .. (OPT.android and 'OPENGL ES' or 'D3D11'))
 
   local gx = 76 * u
   local name_y = h - 210 * u
@@ -1313,7 +1316,8 @@ local function draw_idle(vw)
   local a1 = 255 - K.span(t, 0.85, 1.15) * 255
   local isz = math.max(13, 16 * u / s)
   txt(gx + 4 * u, name_y + 74 * u, 'Plays the file exactly as it was made.', { size = isz, color = T.ink, an = 1, alpha = a1 })
-  local instr = 'Drop a file anywhere, or press  ' .. hotkey_label('open') .. '  to open one.'
+  local instr = OPT.android and 'Tap here to open a video.'
+    or ('Drop a file anywhere, or press  ' .. hotkey_label('open') .. '  to open one.')
   txt(gx + 4 * u, name_y + 104 * u, instr, { size = isz, color = T.muted, an = 1, alpha = a1 })
   zone('idle-open', gx, name_y + 80 * u, text_w(instr, isz * s), 28 * u)
   local by = h - 64 * u
@@ -1581,12 +1585,15 @@ local function cm_main()
     { sep = true },
     { label = 'Playlist', key = hotkey_label('playlist'), check = st.panel, fn = function() st.panel = not st.panel; apply_margin(); save_settings() end },
     { label = 'Info', key = hotkey_label('info'), check = st.info, disabled = nofile, fn = function() st.info = not st.info end },
-    { label = 'Fullscreen', key = hotkey_label('full'), check = st.fs, fn = function() mp.commandv('cycle', 'fullscreen') end },
-    { label = 'Always on top', key = hotkey_label('ontop'), check = cfg.ontop, fn = function() set_ontop(not cfg.ontop) end },
+    { label = 'Fullscreen', key = hotkey_label('full'), check = st.fs, desktop = true, fn = function() mp.commandv('cycle', 'fullscreen') end },
+    { label = 'Always on top', key = hotkey_label('ontop'), check = cfg.ontop, desktop = true, fn = function() set_ontop(not cfg.ontop) end },
     { sep = true },
     { label = 'Settings…', key = hotkey_label('settings'), fn = function() open_settings() end },
   }
   for i = #top, 1, -1 do table.insert(items, 1, top[i]) end
+  if OPT.android then -- a phone is always fullscreen and has no windows to stay above
+    for i = #items, 1, -1 do if items[i].desktop then table.remove(items, i) end end
+  end
   return items
 end
 
@@ -1642,9 +1649,10 @@ local function cm_panel(items, x, y, w, level)
         steps = { { mx, -5 }, { px, 5 } }
         right = mx - 10 * s
       end
-      local tail = it.key or it.value or it.meta
+      local k = not OPT.android and it.key or nil -- no keyboard on a phone: no shortcuts to show
+      local tail = k or it.value or it.meta
       if tail then
-        local key = it.key ~= nil
+        local key = k ~= nil
         txt(right, cy, tail, { size = 12, weight = key and 600 or 400, an = 6, color = it.disabled and T.faint or T.muted })
         right = right - text_w(tail, 12 * s) - 12 * s
       end
@@ -1665,9 +1673,9 @@ local function draw_context_menu()
   local w = CM_W * s
   local h = cm_height(cm.items)
   local x, y = cm_place(cm.x, cm.y, w, h)
-  -- hover on a main row decides the open submenu
+  -- hover on a main row decides the open submenu (on a touch screen a tap does: there is no hover)
   local ry = y + CM_PAD * s
-  for i, it in ipairs(cm.items) do
+  for i, it in ipairs(OPT.android and {} or cm.items) do
     local rh = (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) * s
     if not it.sep and not it.header and within(x, ry, w, rh) then
       if it.sub and not it.disabled then
@@ -1723,7 +1731,7 @@ end
 -- Settings: applying them, hotkeys, and the Settings page
 ---------------------------------------------------------------------------
 local function apply_cfg()
-  mp.set_property('hwdec', cfg.hwdec and 'auto-safe' or 'no')
+  mp.set_property('hwdec', cfg.hwdec and (OPT.android and 'mediacodec,mediacodec-copy' or 'auto-safe') or 'no')
   mp.set_property_number('sub-scale', cfg.sub_scale)
   mp.set_property('save-position-on-quit', cfg.resume and 'yes' or 'no')
   mp.set_property('resume-playback', cfg.resume and 'yes' or 'no')
@@ -1937,7 +1945,7 @@ end
 local function lang_line(kind)
   local pref = st[kind == 'audio' and 'alang' or 'slang']
   return row(kind == 'audio' and 'Preferred audio language' or 'Preferred subtitle language',
-    pref and ('Every file opens with ' .. lang_name(pref) .. ' when it has it') or 'Each file\'s default · set it from right-click › ' .. (kind == 'audio' and 'Audio' or 'Subtitles'),
+    pref and ('Every file opens with ' .. lang_name(pref) .. ' when it has it') or 'Each file\'s default · set it from ' .. (OPT.android and 'the long-press menu' or 'right-click') .. ' › ' .. (kind == 'audio' and 'Audio' or 'Subtitles'),
     function(rx, y, clip)
       if pref then sbutton(clip, 'set-clear-lang', rx, y, 'Clear ' .. lang_name(pref), { kind = kind }) end
     end)
@@ -2076,7 +2084,7 @@ local function section_rows(name)
       end
       seg(clip, 'updates', rx - bw - 16 * s, y, { { 'Daily', true }, { 'Never', false } }, cfg.updates)
     end, 64, 400)
-    rows[#rows + 1] = row('Engine', 'mpv ' .. (ENGINE.mpv or '') .. ' · FFmpeg ' .. (ENGINE.ffmpeg or '') .. ' · libplacebo (gpu-next, D3D11)', nil)
+    rows[#rows + 1] = row('Engine', 'mpv ' .. (ENGINE.mpv or '') .. ' · FFmpeg ' .. (ENGINE.ffmpeg or '') .. ' · libplacebo (gpu-next, ' .. (OPT.android and 'OpenGL ES' or 'D3D11') .. ')', nil)
     rows[#rows + 1] = row('Your settings', OPT.portable and 'Portable · kept in the data folder beside doga.exe'
       or 'Settings, resume positions and recent files stay on this PC, in %APPDATA%\\Doga', function(rx, y, clip)
       sbutton(clip, 'set-open-data', rx, y, 'Open folder')
@@ -2525,7 +2533,7 @@ do
   function CW.footer()
     local n = #CW.list()
     if n == 0 then return 'Nothing to continue', 'Files you stop partway show up here' end
-    return (n == 1 and '1 video' or (n .. ' videos')) .. ' stopped partway', 'Click one to pick up where you left off'
+    return (n == 1 and '1 video' or (n .. ' videos')) .. ' stopped partway', (OPT.android and 'Tap' or 'Click') .. ' one to pick up where you left off'
   end
 
   function CW.draw(x0, pw, top, bottom)
@@ -2728,6 +2736,15 @@ local function on_left(e)
     if st.menu and not (z and (z.id == 'trk' or z.id == 'menu' or z.id == 'chip-audio' or z.id == 'chip-sub')) then
       st.menu = nil; render(); return
     end
+    if OPT.android and not st.idle then
+      -- touch: a tap on the picture shows the controls, another hides them; using them keeps them up
+      if not z then
+        st.touch_until = controls_visible(now) and 0 or now + 4
+        render()
+        return
+      end
+      st.touch_until = now + 4
+    end
     if not z then
       if not st.idle then st.play_pause() end
       return
@@ -2804,6 +2821,16 @@ mp.add_key_binding(nil, 'cycle-sub', function() cycle('sub', 1) end)
 mp.add_key_binding(nil, 'cycle-sub-back', function() cycle('sub', -1) end)
 mp.add_key_binding(nil, 'vol-up', function() change_volume(5) end, { repeatable = true })
 mp.add_key_binding(nil, 'vol-down', function() change_volume(-5) end, { repeatable = true })
+-- Touch: a vertical swipe scrolls what is under the finger by the distance it moved (pixels).
+-- Over the picture it does nothing (no hidden volume gesture).
+mp.register_script_message('doga-scroll', function(dy)
+  dy = tonumber(dy) or 0
+  if st.settings then st.settings.scroll = (st.settings.scroll or 0) - dy
+  elseif in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - dy
+  elseif in_panel() then st.scroll = st.scroll - dy
+  else return end
+  render()
+end)
 mp.add_key_binding(nil, 'wheel-up', function()
   if st.cm and st.cm_step(hit(), 5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - 56 * st.s; render(); return end
@@ -2884,7 +2911,7 @@ end, { repeatable = true })
 mp.add_key_binding(nil, 'dblclick', function()
   local z = hit()
   if z and z.id == 'pl-row' then return end -- handled by the click timer
-  if not z and not st.idle then mp.commandv('cycle', 'fullscreen') end
+  if not z and not st.idle and not OPT.android then mp.commandv('cycle', 'fullscreen') end
 end)
 mp.add_key_binding(nil, 'settings', function()
   if st.settings then close_settings() else open_settings() end
@@ -2960,20 +2987,40 @@ mp.add_key_binding(nil, 'escape', function()
   elseif st.fs then mp.set_property_bool('fullscreen', false) end
   render()
 end)
+-- Android's Back: close what is open, the playlist panel last; with nothing open, leave the app.
+mp.register_script_message('doga-back', function()
+  if st.settings or st.cm or st.menu or st.drag or st.info then
+    mp.command('script-binding doga/escape')
+  elseif st.panel then
+    st.panel = false; apply_margin(); save_settings(); render()
+  else
+    mp.commandv('script-message-to', 'main', 'doga-leave')
+  end
+end)
 
 ---------------------------------------------------------------------------
 -- Properties
 ---------------------------------------------------------------------------
 local function obs(name, kind, fn) mp.observe_property(name, kind, function(_, v) fn(v); request_render() end) end
 
+if OPT.android then
+  -- phones vary a lot: the log says how smooth each video played, to check against
+  mp.observe_property('eof-reached', 'bool', function(_, v)
+    if not v then return end
+    msg.info(string.format('smoothness: %s frames dropped, %s dropped by the decoder, %s late; decoder %s',
+      mp.get_property('frame-drop-count', '?'), mp.get_property('decoder-frame-drop-count', '?'),
+      mp.get_property('vo-delayed-frame-count', '?'), mp.get_property('hwdec-current', '?')))
+  end)
+end
+
 obs('osd-dimensions', 'native', function(d)
   if not d then return end
   st.w, st.h = d.w, d.h
   st.mt, st.mb = d.mt or 0, d.mb or 0
-  st.s = math.max(1, mp.get_property_number('display-hidpi-scale') or 1)
+  st.s = OPT.scale or math.max(1, mp.get_property_number('display-hidpi-scale') or 1)
   apply_margin()
 end)
-obs('display-hidpi-scale', 'number', function(v) st.s = math.max(1, v or 1) end)
+obs('display-hidpi-scale', 'number', function(v) st.s = OPT.scale or math.max(1, v or 1) end)
 obs('idle-active', 'bool', function(v)
   st.idle = v and true or false
   if st.idle then refresh_continue() end

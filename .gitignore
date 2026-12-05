@@ -3,3 +3,13 @@
 /vendor
 *.dll
 *.key
+
+# Android build output and generated inputs (android/build.ps1 fills jniLibs and assets)
+/android/core/target
+/android/.gradle
+/android/.kotlin
+/android/build
+/android/app/build
+/android/app/src/main/jniLibs
+/android/app/src/main/assets
+/android/local.properties

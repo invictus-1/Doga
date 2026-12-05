@@ -1,0 +1,250 @@
+//! Dōga for Android, native half: the same engine, series detection, scrub previews and
+//! posters as the Windows app (the files under `src/` are shared, not copied), driven from
+//! a small Kotlin activity through a handful of JNI calls.
+//!
+//! Kotlin → here: `start`, `attach` / `resize` / `detach` (the Surface), `command`, `quit`.
+//! Here → Kotlin: `nextEvent` blocks until the UI script asks for something only Android can
+//! do (open the file picker, open a link), so no JNI call ever goes the other way.
+
+#![allow(dead_code)]
+
+#[path = "../../../src/host.rs"]
+mod host;
+#[path = "../../../src/mpv.rs"]
+mod mpv;
+#[path = "../../../src/posters.rs"]
+mod posters;
+#[path = "../../../src/series.rs"]
+mod series;
+#[path = "../../../src/thumbs.rs"]
+mod thumbs;
+mod jni;
+mod win;
+
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
+
+use host::{opt_quote, read_settings};
+use mpv::{Ev, Mpv};
+
+/// Dōga's version: the Windows app's (one version for both), read from its Cargo.toml.
+pub fn version() -> &'static str {
+    include_str!("../../../Cargo.toml")
+        .lines()
+        .find_map(|l| l.strip_prefix("version = \""))
+        .and_then(|v| v.split('"').next())
+        .unwrap_or("")
+}
+
+pub(crate) struct App {
+    pub mpv: Arc<Mpv>,
+    /// messages for the Kotlin side, read by `nextEvent`
+    pub to_java: Mutex<Option<Sender<String>>>,
+    pub from_core: Mutex<Receiver<String>>,
+    /// global reference to the Surface mpv draws on (0 = none)
+    pub surface: Mutex<usize>,
+    /// files from the launch, opened once there is a Surface (opened before it, mpv finds no
+    /// video output and turns the picture off for that file)
+    pub pending: Mutex<Vec<String>>,
+}
+
+pub(crate) static APP: OnceLock<App> = OnceLock::new();
+
+/// Android's log (logcat tag "doga").
+pub(crate) fn log(msg: &str) {
+    #[link(name = "log")]
+    extern "C" {
+        fn __android_log_write(prio: i32, tag: *const std::ffi::c_char, text: *const std::ffi::c_char) -> i32;
+    }
+    let t = std::ffi::CString::new("doga").unwrap();
+    let m = std::ffi::CString::new(msg.replace('\0', "")).unwrap();
+    unsafe { __android_log_write(4, t.as_ptr(), m.as_ptr()) };
+}
+
+/// Create, configure and start the engine. `files`: paths to open first (from the intent).
+pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> Result<(), String> {
+    if APP.get().is_some() {
+        return Ok(());
+    }
+    let _ = std::fs::create_dir_all(data);
+    let lib = PathBuf::from("libmpv.so");
+    let mpv = Mpv::load(&lib)?;
+    configure(&mpv, ui, data, scale, !files.is_empty());
+    mpv.initialize()?;
+    let mpv = Arc::new(mpv);
+    let (tx, rx) = channel();
+    let _ = APP.set(App {
+        mpv: mpv.clone(),
+        to_java: Mutex::new(Some(tx)),
+        from_core: Mutex::new(rx),
+        surface: Mutex::new(0),
+        pending: Mutex::new(files),
+    });
+
+    let thumbs = thumbs::spawn(mpv.clone(), lib.clone());
+    let posters = posters::spawn(mpv.clone(), lib);
+    let data = data.to_path_buf();
+    std::thread::Builder::new()
+        .name("doga-events".into())
+        .spawn(move || event_loop(mpv, data, thumbs, posters))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn to_java(msg: &str) {
+    if let Some(app) = APP.get() {
+        if let Some(tx) = app.to_java.lock().unwrap().as_ref() {
+            let _ = tx.send(msg.to_string());
+        }
+    }
+}
+
+fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters: Sender<posters::Req>) {
+    loop {
+        match mpv.wait(-1.0) {
+            Ev::Shutdown => break,
+            Ev::FileLoaded => host::on_file_loaded(&mpv, &data),
+            Ev::ClientMessage(args) => match args.first().map(String::as_str) {
+                Some("doga-open") => to_java("open"),
+                Some("doga-next") => {
+                    if let Some(p) = args.get(1).cloned() {
+                        let m = mpv.clone();
+                        std::thread::spawn(move || host::publish_next(&m, &p));
+                    }
+                }
+                // only Dōga's own pages, never an arbitrary URL from a message
+                Some("doga-open-url") if args.get(1).is_some_and(|u| u.starts_with("https://github.com/invictus-1/Doga")) => {
+                    to_java(&format!("url {}", args[1]))
+                }
+                Some("doga-thumb") => {
+                    if let Some(r) = thumbs::Req::parse(&args) {
+                        let _ = thumbs.send(r);
+                    }
+                }
+                Some("doga-poster") => {
+                    if let Some(r) = posters::Req::parse(&args) {
+                        let _ = posters.send(r);
+                    }
+                }
+                Some("doga-bye") => to_java("bye"),
+                // Back with nothing left to close: Android's own back (the app goes to the background)
+                Some("doga-leave") => to_java("back"),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    // the UI script says goodbye once settings and recents are written (see the Windows host)
+    let t0 = std::time::Instant::now();
+    while t0.elapsed().as_millis() < 2000 {
+        if let Ev::ClientMessage(args) = mpv.wait(0.05) {
+            if args.first().map(String::as_str) == Some("doga-bye") {
+                break;
+            }
+        }
+    }
+    to_java("quit");
+    if let Some(app) = APP.get() {
+        app.to_java.lock().unwrap().take();
+    }
+}
+
+fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
+    let p = |x: &Path| x.to_string_lossy().into_owned();
+    let settings = read_settings(data);
+    m.opt("config", "no");
+    m.opt("load-scripts", "no");
+    m.opt("osc", "no");
+    m.opt("ytdl", "no");
+    m.opt("terminal", "no");
+    m.opt("log-file", &p(&data.join("mpv.log")));
+    m.opt("msg-level", "all=info");
+
+    // the Surface arrives later: the window appears once it does (see `attach`)
+    m.opt("force-window", "no");
+    m.opt("idle", "yes");
+    m.opt("keep-open", "yes");
+    // the app pauses whenever it leaves the screen; a video opened after that still plays
+    m.opt("reset-on-next-file", "pause");
+    m.opt("background-color", "#000000");
+    // a held finger is a seek or volume drag in the UI, never a window drag (that swallows the moves)
+    m.opt("window-dragging", "no");
+
+    // video: GPU renderer on OpenGL ES, MediaCodec decoding; the picture is not altered.
+    // It starts on "null" and becomes gpu-next once there is a Surface to draw on (attach):
+    // a video that arrives first is then kept, not dropped for having nowhere to go.
+    m.opt("vo", "null");
+    m.opt("gpu-context", "android");
+    m.opt("opengl-es", "yes");
+    let hwdec = !settings.contains("\"hwdec\":false");
+    m.opt("hwdec", if hwdec { "mediacodec,mediacodec-copy" } else { "no" });
+    m.opt("deband", "no");
+    m.opt("target-colorspace-hint", "auto");
+    m.opt("tone-mapping", "bt.2390");
+    m.opt("hdr-compute-peak", "no");
+    m.opt("dither-depth", "auto");
+    m.opt("gpu-shader-cache", "yes");
+    m.opt("gpu-shader-cache-dir", &p(&data.join("cache")));
+
+    // audio exactly as it is: no gain, no normalising
+    m.opt("ao", "audiotrack,opensles");
+    m.opt("audio-set-media-role", "yes");
+    m.opt("volume", "100");
+    m.opt("volume-max", "150");
+    m.opt("audio-normalize-downmix", "no");
+    m.opt("audio-channels", "auto-safe");
+    m.opt("replaygain", "no");
+
+    m.opt("cache", "yes");
+    m.opt("demuxer-max-bytes", "256MiB");
+    m.opt("demuxer-max-back-bytes", "256MiB");
+    m.opt("demuxer-readahead-secs", "30");
+
+    // subtitles and on-screen text: the bundled fonts, as on Windows
+    let fonts: Vec<String> = std::fs::read_dir(ui.join("fonts"))
+        .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    let has_font = |prefix: &str| fonts.iter().any(|f| f.starts_with(prefix));
+    let ui_font = if has_font("ChakraPetch") { "Chakra Petch" } else { "sans-serif" };
+    let mono_font = if has_font("JetBrainsMono") { "JetBrains Mono" } else { "monospace" };
+    let sub_font = if has_font("NotoSans") { "Noto Sans" } else { "sans-serif" };
+    m.opt("sub-auto", "fuzzy");
+    m.opt("sub-ass-override", "scale");
+    m.opt("sub-font", sub_font);
+    m.opt("sub-font-size", "30");
+    m.opt("sub-border-size", "2");
+    m.opt("sub-shadow-offset", "0");
+    m.opt("sub-color", "#FFFFFFFF");
+    m.opt("sub-border-color", "#FF000000");
+    m.opt("sub-fonts-dir", &p(&ui.join("fonts")));
+    m.opt("osd-fonts-dir", &p(&ui.join("fonts")));
+    m.opt("osd-font", ui_font);
+    m.opt("osd-bar", "no");
+    m.opt("osd-level", "1");
+
+    let resume = !settings.contains("\"resume\":false");
+    m.opt("save-position-on-quit", if resume { "yes" } else { "no" });
+    if !resume {
+        m.opt("resume-playback", "no");
+    }
+    m.opt("watch-later-dir", &p(&data.join("watch_later")));
+    m.opt("watch-later-options", "start,aid,sid,sub-delay");
+
+    m.opt("input-default-bindings", "yes");
+    m.opt("input-builtin-bindings", "no");
+    m.opt("input-conf", &p(&ui.join("input.conf")));
+    m.opt("input-vo-keyboard", "no");
+    m.opt("input-doubleclick-time", "300");
+    m.opt("scripts", &p(&ui.join("doga.lua")));
+    m.opt(
+        "script-opts",
+        &format!(
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable=no,doga-platform=android,doga-scale={scale}",
+            opt_quote(&p(data)),
+            opt_quote(&p(ui)),
+            if has_file { "yes" } else { "no" },
+            version(),
+        ),
+    );
+}
