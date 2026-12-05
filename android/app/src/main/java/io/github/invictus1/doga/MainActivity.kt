@@ -290,7 +290,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private fun pathOf(uri: Uri): String? {
         if (uri.scheme == "file") return uri.path
         try {
-            if (DocumentsContract.isDocumentUri(this, uri)) {
+            // read from the link itself: DocumentsContract.isDocumentUri asks the package manager
+            // about the provider, which Android 11+ hides from apps, so it always says no
+            if (uri.scheme == "content" && uri.pathSegments.size == 2 && uri.pathSegments[0] == "document") {
                 val id = DocumentsContract.getDocumentId(uri)
                 when (uri.authority) {
                     "com.android.externalstorage.documents" -> {
@@ -300,11 +302,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                             return "$root/${parts[1]}"
                         }
                     }
-                    "com.android.providers.downloads.documents" ->
-                        if (id.startsWith("raw:")) return id.removePrefix("raw:")
+                    // Downloads: "raw:/path" on older Android, "msf:<MediaStore id>" on newer
+                    "com.android.providers.downloads.documents" -> when {
+                        id.startsWith("raw:") -> return id.removePrefix("raw:")
+                        id.startsWith("msf:") -> return mediaPath(id.removePrefix("msf:"))
+                    }
                     "com.android.providers.media.documents" -> {
                         val parts = id.split(":", limit = 2)
-                        if (parts.size == 2) return dataColumn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, parts[1])
+                        if (parts.size == 2) return mediaPath(parts[1])
                     }
                 }
             }
@@ -313,6 +318,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         return null
     }
+
+    // a MediaStore id: the video collection first (what READ_MEDIA_VIDEO lets Dōga read), then
+    // the general one
+    private fun mediaPath(id: String) =
+        dataColumn(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id) ?: dataColumn(MediaStore.Files.getContentUri("external"), id)
 
     @Suppress("DEPRECATION")
     private fun dataColumn(uri: Uri, id: String?): String? {
