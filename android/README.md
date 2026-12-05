@@ -46,5 +46,13 @@ The app version comes from the root `Cargo.toml`, so Windows and Android release
 release build stops rather than falling back to the debug key. Keep a backup of both files:
 updates only install over an APK signed with the same key.
 
+**Updates.** Like the Windows app, Dōga checks GitHub's latest release at most once a day
+(`Updater.kt`; Settings › About turns it off). A release reaches phones only if it carries an
+APK whose name starts with `Doga` and ends in `.apk` (for example `Doga-0.8.0.apk`), built with
+`-Release`. Before handing it to Android's installer, Dōga checks that the download is Dōga,
+the version the release names, and signed with the same key as the installed app. Debug builds
+skip the daily check; `--es doga-update-feed <url>` on `am start` points one at a local test
+feed.
+
 The build also refuses to package libraries that name a user of the build machine;
 `engine.ps1` blanks the WSL home path that FFmpeg and mpv record in their build strings.

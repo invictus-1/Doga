@@ -36,6 +36,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private lateinit var view: SurfaceView
     private val main = Handler(Looper.getMainLooper())
     private var started = false
+    private var updater: Updater? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -59,6 +60,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // Back goes to the UI script first: it closes what is open, or says "back" to leave.
         // (Android 16+ no longer calls onBackPressed for apps that target it.)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
+        updater = Updater(this, data).also { it.testIntent(intent); it.register(); it.daily() }
         Thread({
             while (true) {
                 val ev = Native.nextEvent() ?: break
@@ -70,6 +72,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         testOrientation(intent)
+        updater?.testIntent(intent)
         // "Open with Dōga" while it is already open: play it in this window
         filesOf(intent).forEachIndexed { i, f -> Native.cmd("loadfile", f, if (i == 0) "replace" else "append") }
     }
@@ -90,6 +93,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (hasFocus) immersive()
     }
 
+    override fun onDestroy() {
+        updater?.unregister()
+        super.onDestroy()
+    }
+
     override fun onStop() {
         super.onStop()
         // nobody is watching: pause (the position is saved on quit as usual)
@@ -103,6 +111,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ev == "open" -> pickFiles()
             ev == "back" -> moveTaskToBack(true)
             ev == "quit" -> finishAndRemoveTask()
+            ev == "update-check" -> updater?.now()
+            ev == "update-install" -> updater?.install()
             ev.startsWith("url ") -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
         }
     }

@@ -1363,11 +1363,18 @@ local function draw_idle(vw)
   ctx:intro_rule(t, gx + 4 * u, name_y + 30 * u, 460 * u, u, 0.75)
   local a1 = 255 - K.span(t, 0.85, 1.15) * 255
   local isz = math.max(13, 16 * u / s)
-  txt(gx + 4 * u, name_y + 74 * u, 'Plays the file exactly as it was made.', { size = isz, color = T.ink, an = 1, alpha = a1 })
+  local l1, l2 = name_y + 74 * u, name_y + 104 * u
+  if isz * s > 22 * u then
+    -- the canvas is too small for readable text (a phone): the text keeps its size, so the
+    -- lines are spaced by it instead
+    l1 = name_y + 30 * u + 10 * s + isz * s
+    l2 = l1 + isz * s * 1.5
+  end
+  txt(gx + 4 * u, l1, 'Plays the file exactly as it was made.', { size = isz, color = T.ink, an = 1, alpha = a1 })
   local instr = OPT.android and 'Tap here to open a video.'
     or ('Drop a file anywhere, or press  ' .. hotkey_label('open') .. '  to open one.')
-  txt(gx + 4 * u, name_y + 104 * u, instr, { size = isz, color = T.muted, an = 1, alpha = a1 })
-  zone('idle-open', gx, name_y + 80 * u, text_w(instr, isz * s), 28 * u)
+  txt(gx + 4 * u, l2, instr, { size = isz, color = T.muted, an = 1, alpha = a1 })
+  zone('idle-open', gx, l2 - isz * s - 6 * s, text_w(instr, isz * s), isz * s + 12 * s)
   local by = h - 64 * u
 
   -- the last file couldn't be played
@@ -2156,7 +2163,7 @@ local function section_rows(name)
       txt(x, y + 102 * s, 'Plays the file exactly as it was made.', { size = 14, color = T.muted, extra = clip })
       fill(rect(x, y + 132 * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
-    if not OPT.android then -- updates and the data folder are Windows-only for now
+    do
       local status = st.update_status or (st.update and ('Version ' .. st.update.version .. ' is available') or 'Checks GitHub daily')
       rows[#rows + 1] = row('Updates', status, function(rx, y, clip)
         local bw
@@ -3323,6 +3330,8 @@ mp.register_event('shutdown', function()
   mp.commandv('script-message-to', 'main', 'doga-bye')
 end)
 mp.add_periodic_timer(15, function() if not st.idle and not st.paused then remember() end end)
+-- Android: the installer is about to replace the app (no quit on the way): save now
+mp.register_script_message('doga-save', function() remember(); save_settings() end)
 
 ---------------------------------------------------------------------------
 -- Startup

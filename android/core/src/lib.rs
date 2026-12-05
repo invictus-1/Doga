@@ -127,6 +127,9 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
                         let _ = posters.send(r);
                     }
                 }
+                // updates: Android does the network and the installer (Updater.kt)
+                Some("doga-update-check") => to_java("update-check"),
+                Some("doga-update-install") => to_java("update-install"),
                 Some("doga-bye") => to_java("bye"),
                 // Back with nothing left to close: Android's own back (the app goes to the background)
                 Some("doga-leave") => to_java("back"),
