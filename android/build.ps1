@@ -42,7 +42,7 @@ if ($Release) {
     $wslUser = try { (wsl --exec whoami 2>$null) } catch { $null }
     if ($wslUser) { $names += "/home/$($wslUser.Trim())/" }
     foreach ($f in Get-ChildItem $jni -Filter '*.so') {
-        $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($f.FullName))
         foreach ($n in $names) { if ($text.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$($f.Name) holds a user name: rerun android\engine.ps1" } }
     }
 }

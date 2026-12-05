@@ -23,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { throw "copying the engine failed" }
 # the WSL user's home. These libraries ship in the APK, so the name is overwritten with x's of the
 # same length: only those strings change, nothing in the files moves.
 $user = (wsl -d $Distro --exec whoami).Trim()
-$latin1 = [Text.Encoding]::Latin1
+$latin1 = [Text.Encoding]::GetEncoding(28591) # Latin-1 (works in Windows PowerShell 5.1 too)
 $find, $put = "/home/$user/", ("/home/" + ('x' * $user.Length) + "/")
 foreach ($f in Get-ChildItem $out -Filter '*.so') {
     $text = $latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
