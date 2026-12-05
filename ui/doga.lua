@@ -948,13 +948,18 @@ local function draw_menu(vw)
   local cols = { { kind = 'audio', label = head('Audio', 'audio'), items = tracks_of('audio') },
                  { kind = 'sub', label = head('Subtitles', 'sub'), items = tracks_of('sub') } }
   table.insert(cols[2].items, 1, { off = true, id = 'no', type = 'sub', selected = not selected('sub') })
+  -- Android without file access: .ass, .vtt and the like beside the video can't be seen at all
+  if OPT.android and st.files == false then cols[2].items[#cols[2].items + 1] = { files = true } end
   local colw, pad, gap = 248 * s, 16 * s, 24 * s
   if pad * 2 + colw * 2 + gap > vw - 16 * s then
     -- too narrow for both lists: only the one whose chip was tapped, as wide as there is room
     cols = { st.menu == 'chip-sub' and cols[2] or cols[1] }
     colw = math.min(360 * s, vw - 16 * s - pad * 2)
   end
-  local function row_h(t) return (t.off or track_meta(t) == '') and 36 * s or ROW_H * s end
+  local function row_h(t)
+    if t.files then return ROW_H * s end
+    return (t.off or track_meta(t) == '') and 36 * s or ROW_H * s
+  end
   local heights = {}
   for ci, c in ipairs(cols) do
     local hsum = 0
@@ -979,6 +984,14 @@ local function draw_menu(vw)
     end
     for _, t in ipairs(c.items) do
       local rh = row_h(t)
+      if t.files then
+        if within(cx, y, colw, rh) then fill(rect(cx, y, colw, rh), T.surface2) end
+        fill(rect(cx + 12 * s, y, colw - 24 * s, 1 * s), T.line)
+        txt(cx + 36 * s, y + 18 * s, fit('Subtitle files from other apps', colw - 48 * s, 14 * s), { size = 14, color = T.accentBright })
+        txt(cx + 36 * s, y + 35 * s, fit('.ass, .vtt and more · allow file access', colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
+        zone('files-access', cx, y, colw, rh)
+        y = y + rh
+      else
       local sel = t.selected
       if sel or within(cx, y, colw, rh) then fill(rect(cx, y, colw, rh), T.surface2) end
       local my = y + (rh == 36 * s and rh / 2 or 18 * s)
@@ -999,6 +1012,7 @@ local function draw_menu(vw)
       end
       zone('trk', cx, y, colw, rh, { kind = c.kind, id = t.id })
       y = y + rh
+      end
     end
   end
 end
@@ -2111,6 +2125,11 @@ local function section_rows(name)
       seg(clip, 'sub_scale', rx, y, { { '80%', 0.8 }, { '90%', 0.9 }, { '100%', 1.0 }, { '115%', 1.15 }, { '130%', 1.3 } }, cfg.sub_scale)
     end)
     rows[#rows + 1] = row('Move above the controls', 'Dialogue steps up while the bar is showing; signs never move', onoff('lift_subs'))
+    if OPT.android and st.files ~= nil then
+      rows[#rows + 1] = row('Subtitle files from other apps', st.files and 'Allowed · .ass, .vtt and the rest load like .srt'
+        or 'Android lets Dōga read only the .srt files other apps saved. Allow file access to load .ass, .vtt and the rest too.',
+        function(rx, y, clip) sbutton(clip, 'set-files', rx, y, st.files and 'Change' or 'Allow') end, 64, 150)
+    end
   elseif name == 'Audio' then
     rows[#rows + 1] = row('Volume on launch', 'Remember your last volume, or always start at 100%', function(rx, y, clip)
       seg(clip, 'volume_mode', rx, y, { { 'Remember', 'remember' }, { 'Always 100%', 'reset' } }, cfg.volume_mode)
@@ -2299,6 +2318,7 @@ local SET_ACT = {
     mp.commandv('script-message-to', 'main', 'doga-update-check')
   end,
   ['set-open-data'] = function() mp.commandv('script-message-to', 'main', 'doga-open-data') end,
+  ['set-files'] = function() mp.commandv('script-message-to', 'main', 'doga-files-access') end,
   ['set-open-url'] = function(z) mp.commandv('script-message-to', 'main', 'doga-open-url', z.data.url) end,
 }
 
@@ -2430,6 +2450,7 @@ end
 mp.register_event('start-file', function() st.mix = nil end)
 mp.register_event('file-loaded', function()
   st.hide_path, st.cw_hide_path = nil, nil
+  st.tell_playing()
   -- a file last played with all its tracks together opens that way again, same volumes
   local path = mp.get_property('path')
   for _, e in ipairs(recent) do
@@ -2801,6 +2822,7 @@ local ACTIONS = {
   ['idle-open'] = function() mp.commandv('script-message-to', 'main', 'doga-open') end,
   ['chip-audio'] = function() st.menu = st.menu ~= 'chip-audio' and 'chip-audio' or nil end,
   ['chip-sub'] = function() st.menu = st.menu ~= 'chip-sub' and 'chip-sub' or nil end,
+  ['files-access'] = function() st.menu = nil; mp.commandv('script-message-to', 'main', 'doga-files-access') end,
   trk = function(z)
     if z.data.kind == 'audio' then
       pick_track('audio', z.data.id)
@@ -2858,7 +2880,7 @@ local function on_left(e)
       render()
       return
     end
-    if st.menu and not (z and (z.id == 'trk' or z.id == 'menu' or z.id == 'chip-audio' or z.id == 'chip-sub')) then
+    if st.menu and not (z and (z.id == 'trk' or z.id == 'menu' or z.id == 'chip-audio' or z.id == 'chip-sub' or z.id == 'files-access')) then
       st.menu = nil; render(); return
     end
     if OPT.android and not st.idle then
@@ -3133,6 +3155,27 @@ end)
 ---------------------------------------------------------------------------
 -- Properties
 ---------------------------------------------------------------------------
+-- Android: tell the app when playback starts or stops, with the title. It takes the phone's
+-- audio while Dōga plays, pauses for calls and unplugged headphones, and answers media buttons.
+function st.tell_playing()
+  if not OPT.android then return end
+  local playing = not st.idle and not st.paused
+  local title = playing and (mp.get_property('media-title') or '') or (st.told_title or '')
+  local key = (playing and 'yes' or 'no') .. title
+  if key == st.told_playing then return end
+  st.told_playing, st.told_title = key, title
+  mp.commandv('script-message-to', 'main', 'doga-playing', playing and 'yes' or 'no', title)
+end
+-- Android: may Dōga read subtitle files other apps saved beyond .srt (.ass, .vtt…)? The app
+-- answers "yes" or "no" (Android 11+; older ones never ask). Allowed while a video plays: its
+-- subtitles are looked for again.
+mp.register_script_message('doga-files', function(v)
+  local was = st.files
+  st.files = v == 'yes'
+  if st.files and was == false and not st.idle then mp.commandv('rescan-external-files', 'reselect') end
+  render()
+end)
+if OPT.android then mp.commandv('script-message-to', 'main', 'doga-files-query') end
 local function obs(name, kind, fn) mp.observe_property(name, kind, function(_, v) fn(v); request_render() end) end
 
 if OPT.android then
@@ -3156,8 +3199,9 @@ obs('display-hidpi-scale', 'number', function(v) st.s = OPT.scale or math.max(1,
 obs('idle-active', 'bool', function(v)
   st.idle = v and true or false
   if st.idle then refresh_continue() end
+  st.tell_playing()
 end)
-obs('pause', 'bool', function(v) st.paused = v end)
+obs('pause', 'bool', function(v) st.paused = v; st.tell_playing() end)
 obs('time-pos', 'number', function(v)
   st.pos = v or 0
   if v and st.path then st.last_good = { path = st.path, pos = v, dur = st.dur } end

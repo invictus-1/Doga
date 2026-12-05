@@ -5,11 +5,21 @@ The same player as on Windows: the same engine (mpv + FFmpeg), the same UI scrip
 what needs Android: the Surface the picture is drawn on, touch, the file picker, permissions
 and the activity lifecycle (`app/src/main/java/.../MainActivity.kt`).
 
-Work in progress: the core player is there (playback with MediaCodec hardware decoding,
-audio and subtitle tracks, seeking, the folder playlist and series, Continue watching,
-settings), upright or sideways. Touch: tap shows or hides the controls, swipe up or down
-scrolls lists, long press opens the menu, hold a playlist row and drag it to reorder, tap a row
-to play it, Back closes what is open.
+Playback with MediaCodec hardware decoding, audio and subtitle tracks, seeking, the folder
+playlist and series, Continue watching, resume and settings, upright or sideways. Touch: tap
+shows or hides the controls, swipe up or down scrolls lists, long press opens the menu, hold a
+playlist row and drag it to reorder, tap a row to play it, Back closes what is open.
+
+Among the phone's other sound (`Media.kt`): Dōga takes the audio while it plays and pauses for a
+call, for another app that starts playing, and when headphones are unplugged. Headphone,
+Bluetooth and car buttons work (play/pause, next, previous, forward, back) while Dōga is on
+screen; it pauses when it leaves the screen.
+
+Files: the system picker, or "Open with" from another app. Dōga opens them by their path, so the
+folder playlist, subtitles beside the video and resume work. Android lets Dōga read other apps'
+videos and their `.srt` files with the Videos permission. Any other subtitle file another app
+saved (`.ass`, `.vtt`, `.sub`…) needs "All files access", which the subtitle menu and Settings ›
+Subtitles offer; Dōga never asks for it on its own.
 
 ## Building
 
@@ -40,7 +50,7 @@ The app version comes from the root `Cargo.toml`, so Windows and Android release
 
 ## Release builds
 
-`.\android\build.ps1 -Release` signs with the release key, which never goes in the repo:
+`.\android\build.ps1 -Release` writes `dist\Doga-<version>.apk`, signed with the release key, which never goes in the repo:
 `%USERPROFILE%\.doga-release\android-release.jks` (PKCS12, alias `doga`) with its password in
 `android-release.pass` beside it, or wherever `DOGA_ANDROID_KEYSTORE` points. Without the key a
 release build stops rather than falling back to the debug key. Keep a backup of both files:

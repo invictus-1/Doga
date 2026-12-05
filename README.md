@@ -1,6 +1,6 @@
 # Dōga
 
-A video player for Windows that plays the file exactly as it was made: no colour "enhancement", no gain tricks, no feature bloat.
+A video player for Windows and Android that plays the file exactly as it was made: no colour "enhancement", no gain tricks, no feature bloat.
 
 ![Dōga playing an episode in the Nightshade theme, with the controls and the playlist panel open](docs/screenshots/player.png)
 
@@ -113,6 +113,10 @@ Run `dist\Doga-Setup.exe`. It installs just for you, with no admin rights, into 
 
 **Portable:** each release also has `Doga-<version>-portable.zip`. Unzip it anywhere (a USB stick is fine) and run `doga.exe`: nothing is installed. The `portable.txt` beside the exe makes Dōga keep its settings, resume positions and recent files in a `data` folder there instead of `%APPDATA%`. A portable copy doesn't update itself; "Check now" opens the download page, and you replace `doga.exe`, `libmpv-2.dll` and the `ui` folder.
 
+### Android
+
+Each release also has `Doga-<version>.apk`. Open it on the phone (your browser or file manager asks once to allow installing apps from it). Android 9 or newer, 64-bit ARM. The same player: the folder playlist and series, Continue watching, resume, the themes and settings. It works upright or sideways, by touch. Dōga asks for one permission, Videos, so it can open files by their place on the phone. Subtitle files other apps saved, apart from `.srt` (`.ass`, `.vtt`…), need "All files access", which Dōga offers in its subtitle menu and Settings and never asks for on its own. It updates itself like the Windows app. How it's built: [android/README.md](android/README.md).
+
 Build the installer yourself:
 
 ```bash
@@ -133,7 +137,7 @@ To switch the check off, go to Settings › About › Updates › Never. "Check 
 ### Releasing (maintainers)
 
 - One time: `doga.exe --gen-update-key`. This writes the private key to `%USERPROFILE%\.doga-release\update.key` and the public key to `assets/update.pub`. Back up the private key and never commit it. Losing it means a new key, and everyone has to update by hand once.
-- Each release: bump `version` in `Cargo.toml`, then run `tools/build-installer.ps1`. It builds, packs and signs `dist/Doga-Setup-<version>.exe(.sig)` and zips `dist/Doga-<version>-portable.zip`. Upload all three files to a GitHub release tagged `v<version>`.
+- Each release: bump `version` in `Cargo.toml`, then run `tools/build-installer.ps1`. It builds, packs and signs `dist/Doga-Setup-<version>.exe(.sig)` and zips `dist/Doga-<version>-portable.zip`. Run `android\build.ps1 -Release` for `dist/Doga-<version>.apk` (signed with the Android release key, see [android/README.md](android/README.md)). Upload the four files to a GitHub release tagged `v<version>`.
 
 ## Startup animation
 

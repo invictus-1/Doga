@@ -57,6 +57,15 @@ try {
 $kind = if ($Release) { 'release' } else { 'debug' }
 $apk = Join-Path $here "app\build\outputs\apk\$kind\app-$kind.apk"
 "{0}  {1:N1} MB" -f $apk, ((Get-Item $apk).Length / 1MB)
+if ($Release) {
+    # the name phones look for in a GitHub release (Updater.kt): Doga-<version>.apk, beside the Windows files
+    $version = (Select-String -Path (Join-Path $root 'Cargo.toml') -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+    $dist = Join-Path $root 'dist'
+    New-Item -ItemType Directory -Force $dist | Out-Null
+    $out = Join-Path $dist "Doga-$version.apk"
+    Copy-Item $apk $out -Force
+    "release: $out"
+}
 
 if ($Install -or $Run) {
     & $adb install -r $apk

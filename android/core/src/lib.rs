@@ -130,6 +130,15 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
                 // updates: Android does the network and the installer (Updater.kt)
                 Some("doga-update-check") => to_java("update-check"),
                 Some("doga-update-install") => to_java("update-install"),
+                // subtitle files other apps saved: is file access allowed, open the page to allow it
+                Some("doga-files-query") => to_java("files-query"),
+                Some("doga-files-access") => to_java("files-access"),
+                // playing or not, and the title: audio focus, headphones, media buttons (Media.kt)
+                Some("doga-playing") => to_java(&format!(
+                    "playing {} {}",
+                    args.get(1).map(String::as_str).unwrap_or("no"),
+                    args.get(2).map(String::as_str).unwrap_or("")
+                )),
                 Some("doga-bye") => to_java("bye"),
                 // Back with nothing left to close: Android's own back (the app goes to the background)
                 Some("doga-leave") => to_java("back"),

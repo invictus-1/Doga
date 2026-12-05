@@ -14,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -37,6 +38,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val main = Handler(Looper.getMainLooper())
     private var started = false
     private var updater: Updater? = null
+    private var media: Media? = null
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -61,6 +63,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // (Android 16+ no longer calls onBackPressed for apps that target it.)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
         updater = Updater(this, data).also { it.testIntent(intent); it.register(); it.daily() }
+        media = Media(this).also { it.foreground(true) }
         Thread({
             while (true) {
                 val ev = Native.nextEvent() ?: break
@@ -95,13 +98,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         updater?.unregister()
+        media?.release()
         super.onDestroy()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        media?.foreground(true)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (started) tellFiles() // back from Android's settings: file access may have changed
     }
 
     override fun onStop() {
         super.onStop()
         // nobody is watching: pause (the position is saved on quit as usual)
         if (started) Native.cmd("set", "pause", "yes")
+        media?.foreground(false)
     }
 
     private val backCallback = OnBackInvokedCallback { Native.cmd("script-message-to", "doga", "doga-back") }
@@ -113,6 +128,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ev == "quit" -> finishAndRemoveTask()
             ev == "update-check" -> updater?.now()
             ev == "update-install" -> updater?.install()
+            ev == "files-query" -> tellFiles()
+            ev == "files-access" -> openFilesAccess()
+            ev.startsWith("playing ") -> ev.split(" ", limit = 3).let { media?.playing(it[1] == "yes", it.getOrElse(2) { "" }) }
             ev.startsWith("url ") -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
         }
     }
@@ -225,6 +243,23 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     // ---------------------------------------------------------------- Files
+
+    // Android 11+ lets Dōga read the videos other apps saved, and their .srt files, but no other
+    // subtitle files (.ass, .vtt, .sub…) unless the user allows "All files access". The UI script
+    // offers it (subtitle menu, Settings); it is never asked for on its own.
+    private fun tellFiles() {
+        if (Build.VERSION.SDK_INT < 30) return
+        Native.cmd("script-message-to", "doga", "doga-files", if (Environment.isExternalStorageManager()) "yes" else "no")
+    }
+
+    private fun openFilesAccess() {
+        if (Build.VERSION.SDK_INT < 30) return
+        try {
+            startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+        } catch (_: Exception) {
+            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+        }
+    }
 
     private val pickRequest = 1
     private val permRequest = 2
