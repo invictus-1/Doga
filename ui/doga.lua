@@ -281,6 +281,7 @@ local function selected(kind)
   for _, t in ipairs(st.tracks) do if t.type == kind and t.selected then return t end end
 end
 local function chip_label(kind)
+  if kind == 'audio' and st.mix and not st.idle then return 'All tracks' end
   local t = selected(kind)
   if not t then return kind == 'sub' and 'Off' or '—' end
   local code = (t.lang and t.lang ~= '' and t.lang:sub(1, 3):upper()) or ((kind == 'audio' and 'A' or 'S') .. t.id)
@@ -307,6 +308,7 @@ end
 -- A track picked by hand belongs to this file only. What carries it to the next episode is
 -- the series memory (further down), which matches by language and title, not by number.
 local function pick_track(kind, id)
+  if kind == 'audio' and st.mix then st.mix_off(true) end -- picking one track ends "all together"
   mp.set_property('file-local-options/' .. (kind == 'audio' and 'aid' or 'sid'), tostring(id))
 end
 local series_keep = function() return false end -- forward: remember a pick for the series
@@ -335,7 +337,11 @@ local function cycle(kind, dir)
   for i, t in ipairs(list) do if t.selected then cur = i end end
   if kind == 'audio' then
     if #list == 0 then osd('audio', 'Audio', 'none in this file', nil, { off = true }); return end
-    local n = (((cur or 1) - 1 + dir) % #list) + 1
+    if st.mix then -- every track is playing: step on from the one picked before
+      cur = nil
+      for i, t in ipairs(list) do if t.id == st.mix.prev then cur = i end end
+    end
+    local n =(((cur or 1) - 1 + dir) % #list) + 1
     pick_track('audio', list[n].id)
     show_track_osd('audio', list[n])
   else
@@ -347,6 +353,81 @@ local function cycle(kind, dir)
     else
       pick_track('sub', list[n].id); show_track_osd('sub', list[n])
     end
+  end
+end
+
+-- "Play all tracks together": every audio track of this file at once, each at its own volume,
+-- for commentary over the show, or game and mic recorded on separate tracks. It belongs to
+-- this file only (remembered with its resume position). The tracks are summed as they are:
+-- at 100% each is untouched, nothing is turned down to make room for the others.
+do
+  local rebuild -- pending graph update after a volume step
+  local function audio_ids()
+    local ids = {}
+    for _, t in ipairs(mp.get_property_native('track-list') or {}) do
+      if t.type == 'audio' then ids[#ids + 1] = t.id end
+    end
+    return ids
+  end
+  local function apply()
+    if not st.mix then return end
+    local ids = audio_ids()
+    local pre, ins = {}, {}
+    for _, id in ipairs(ids) do
+      local v = st.mix.vols[tostring(id)] or 100
+      if v == 100 then
+        ins[#ins + 1] = '[aid' .. id .. ']'
+      else
+        pre[#pre + 1] = string.format('[aid%d]volume=%.2f[mix%d]', id, v / 100, id)
+        ins[#ins + 1] = '[mix' .. id .. ']'
+      end
+    end
+    pre[#pre + 1] = table.concat(ins) .. 'amix=inputs=' .. #ids .. ':normalize=0[ao]'
+    mp.set_property('file-local-options/lavfi-complex', table.concat(pre, ';'))
+  end
+  function st.mix_on(vols, quiet, prev)
+    local ids = audio_ids()
+    if #ids < 2 then return end
+    local v = {}
+    for k, n in pairs(vols or {}) do
+      if tonumber(n) then v[tostring(k)] = math.max(0, math.min(200, tonumber(n))) end
+    end
+    st.mix = { path = mp.get_property('path'), vols = v, prev = prev or mp.get_property_number('current-tracks/audio/id') }
+    apply()
+    if not quiet then osd('audio', 'Audio', 'All tracks together', #ids .. ' tracks') end
+  end
+  function st.mix_off(quiet)
+    local m = st.mix
+    if not m then return end
+    st.mix = nil
+    if rebuild then rebuild:kill(); rebuild = nil end
+    mp.set_property('file-local-options/lavfi-complex', '')
+    mp.set_property('file-local-options/aid', m.prev and tostring(m.prev) or 'auto')
+    if not quiet then
+      for _, t in ipairs(tracks_of('audio')) do if t.id == m.prev then show_track_osd('audio', t) end end
+    end
+  end
+  function st.mix_vol(id) return st.mix and (st.mix.vols[tostring(id)] or 100) or 100 end
+  -- d: percentage points; nil toggles the track silent and back
+  function st.mix_step(id, d)
+    if not st.mix then return end
+    local k = tostring(id)
+    local v = st.mix.vols[k] or 100
+    if d then
+      v = math.max(0, math.min(200, v + d))
+      st.mix.muted = st.mix.muted or {}
+      st.mix.muted[k] = nil
+    elseif v > 0 then
+      st.mix.muted = st.mix.muted or {}
+      st.mix.muted[k] = v
+      v = 0
+    else
+      v = st.mix.muted and st.mix.muted[k] or 100
+    end
+    st.mix.vols[k] = v
+    -- the filter graph is rebuilt once the clicks settle
+    if rebuild then rebuild:kill() end
+    rebuild = mp.add_timeout(d and 0.35 or 0, function() rebuild = nil; apply() end)
   end
 end
 
@@ -1360,8 +1441,24 @@ local function cm_audio()
   local it = {}
   local list = tracks_of('audio')
   if #list == 0 then it[1] = { header = 'NO AUDIO TRACKS' } end
-  for _, t in ipairs(list) do
-    it[#it + 1] = radio(track_name(t), t.selected, function() pick_track('audio', t.id); show_track_osd('audio', t) end, track_meta(t))
+  if st.mix and #list > 1 then
+    -- every track plays; each row is that track's own volume (click the name to silence it)
+    it[1] = { header = 'PLAYING TOGETHER' }
+    for _, t in ipairs(list) do
+      local v = st.mix_vol(t.id)
+      it[#it + 1] = { label = track_name(t), vol = v, check = v > 0, keep = true,
+        fn = function() st.mix_step(t.id) end, step = function(d) st.mix_step(t.id, d) end }
+    end
+    it[#it + 1] = { sep = true }
+    it[#it + 1] = { label = 'Play all tracks together', check = true, fn = function() st.mix_off() end }
+  else
+    for _, t in ipairs(list) do
+      it[#it + 1] = radio(track_name(t), t.selected, function() pick_track('audio', t.id); show_track_osd('audio', t) end, track_meta(t))
+    end
+    if #list > 1 then
+      it[#it + 1] = { sep = true }
+      it[#it + 1] = { label = 'Play all tracks together', check = false, keep = true, fn = function() st.mix_on() end }
+    end
   end
   local d = cfg.audio_delay or 0
   it[#it + 1] = { sep = true }
@@ -1531,6 +1628,20 @@ local function cm_panel(items, x, y, w, level)
       elseif it.check == false then stroke(diamond(x + 18 * s, cy, 4 * s), T.lineStrong, 1.2 * s) end
       local right = x + w - 14 * s
       if it.sub then icon('chev', right - 14 * s, cy - 7 * s, 14 * s, it.disabled and T.faint or T.muted); right = right - 22 * s end
+      local steps
+      if it.vol then -- a volume row: − 100% +
+        local bw = 22 * s
+        local px = x + w - 10 * s - bw
+        local mx = px - 48 * s - bw
+        for _, b in ipairs({ { mx, -5, '−' }, { px, 5, '+' } }) do
+          local on = within(b[1], ry, bw, rh)
+          fill(rect(b[1], cy - bw / 2, bw, bw), on and T.lineStrong or T.line)
+          txt(b[1] + bw / 2, cy, b[3], { size = 15, weight = 600, an = 5, color = on and T.ink or T.muted })
+        end
+        txt((mx + bw + px) / 2, cy, it.vol .. '%', { size = 12, weight = 600, an = 5, color = it.vol == 0 and T.faint or T.ink })
+        steps = { { mx, -5 }, { px, 5 } }
+        right = mx - 10 * s
+      end
       local tail = it.key or it.value or it.meta
       if tail then
         local key = it.key ~= nil
@@ -1539,6 +1650,7 @@ local function cm_panel(items, x, y, w, level)
       end
       txt(x + 32 * s, cy, fit(it.label, right - x - 32 * s, 14 * s), { size = 14, color = it.disabled and T.faint or ((it.radio and it.on) and T.accentBright or T.ink) })
       zone('cm-item', x, ry, w, rh, { level = level, i = i })
+      for _, b in ipairs(steps or {}) do zone('cm-step', b[1] - 3 * s, ry, 28 * s, rh, { level = level, i = i, d = b[2] }) end
       rows[i] = { y = ry, h = rh }
     end
     ry = ry + rh
@@ -1594,6 +1706,17 @@ local function cm_activate(z)
   else
     st.cm = nil
   end
+end
+-- − / + on a volume row, or the wheel over it (d in percentage points); true if it was one
+function st.cm_step(z, d)
+  local cm = st.cm
+  if not (cm and z and (z.id == 'cm-step' or z.id == 'cm-item')) then return false end
+  local items = z.data.level == 1 and cm.items or (cm.sub and cm.sub.items)
+  local it = items and items[z.data.i]
+  if not (it and it.step) then return false end
+  it.step(d or z.data.d)
+  if cm.sub and items == cm.sub.items then cm.sub.items = cm.sub.build() end
+  return true
 end
 
 ---------------------------------------------------------------------------
@@ -2153,6 +2276,7 @@ local function remember()
   local entry = { path = g.path, pos = g.pos, dur = g.dur, watched = g.pos / g.dur > 0.92, t = os.time() }
   if g.path == st.hide_path then entry.hide = true end
   if g.path == st.cw_hide_path then entry.cw_hide = true end
+  if st.mix and st.mix.path == g.path then entry.mix, entry.mix_aid = st.mix.vols, st.mix.prev end
   for i = #recent, 1, -1 do if recent[i].path == g.path then table.remove(recent, i) end end
   table.insert(recent, 1, entry)
   while #recent > 200 do table.remove(recent) end -- the start screen lists five; the rest feed the watched marks
@@ -2168,7 +2292,25 @@ function st.clear_recent()
   st.hide_path = st.last_good and st.last_good.path -- the file open (or just closed) stays out too
   write_json(recent_path, recent)
 end
-mp.register_event('file-loaded', function() st.hide_path, st.cw_hide_path = nil, nil end)
+-- The next file starts on its own tracks (lavfi-complex was file-local). Not cleared at
+-- end-file: quitting saves once more after it, and that save must still see the mix.
+mp.register_event('start-file', function() st.mix = nil end)
+mp.register_event('file-loaded', function()
+  st.hide_path, st.cw_hide_path = nil, nil
+  -- a file last played with all its tracks together opens that way again, same volumes
+  local path = mp.get_property('path')
+  for _, e in ipairs(recent) do
+    if e.path == path then
+      if type(e.mix) == 'table' then st.mix_on(e.mix, true, tonumber(e.mix_aid)) end
+      break
+    end
+  end
+  -- While mixing, the resume memory stores "no audio track". Dōga never turns audio off
+  -- itself, so a file that comes back that way without its mix gets its own track again.
+  if not st.mix and mp.get_property('options/aid') == 'no' then
+    mp.set_property('file-local-options/aid', 'auto')
+  end
+end)
 
 -- The start screen's Continue row. Stopped partway: that file. Finished it: the host looks
 -- up what follows it in its series (answer in doga-next) and the first one not yet watched is offered.
@@ -2577,7 +2719,8 @@ local function on_left(e)
       return
     end
     if st.cm then
-      if z and z.id == 'cm-item' then cm_activate(z)
+      if z and z.id == 'cm-step' then st.cm_step(z)
+      elseif z and z.id == 'cm-item' then cm_activate(z)
       elseif not (z and z.id == 'cm') then st.cm = nil end -- click outside just closes it
       render()
       return
@@ -2662,11 +2805,13 @@ mp.add_key_binding(nil, 'cycle-sub-back', function() cycle('sub', -1) end)
 mp.add_key_binding(nil, 'vol-up', function() change_volume(5) end, { repeatable = true })
 mp.add_key_binding(nil, 'vol-down', function() change_volume(-5) end, { repeatable = true })
 mp.add_key_binding(nil, 'wheel-up', function()
+  if st.cm and st.cm_step(hit(), 5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - 56 * st.s; render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - CW.ROW * st.s; render()
   elseif in_panel() then st.scroll = st.scroll - ROW_H * st.s; render() else change_volume(5) end
 end, { repeatable = true })
 mp.add_key_binding(nil, 'wheel-down', function()
+  if st.cm and st.cm_step(hit(), -5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) + 56 * st.s; render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll + CW.ROW * st.s; render()
   elseif in_panel() then st.scroll = st.scroll + ROW_H * st.s; render() else change_volume(-5) end
