@@ -1190,17 +1190,24 @@ local function draw_skip(vw, vis, now)
 end
 
 -- "Resumed at 12:34 · Start over" for a few seconds after a file picks up where it left off.
+-- Its top edge (nil when it is not showing): subtitles are lifted above it (lift_subs).
+function st.resumed_y(vis, now)
+  local rs = st.resumed
+  if not rs or now > rs.until_t or st.idle then return nil end
+  local s = st.s
+  return vis and (st.vh - st.bar_h() * s - 16 * s - 44 * s) or (st.vh - 32 * s - 44 * s)
+end
 local function draw_resumed(vw, vis, now)
   local rs = st.resumed
   if not rs or now > rs.until_t or st.idle then return end
   local s = st.s
   local lead = 'Resumed at ' .. short_time(rs.pos)
   local action = 'Start over'
-  local key = hotkey_label('start-over')
+  local key = OPT.android and '' or hotkey_label('start-over') -- no keyboard on a phone
   local bw = text_w(lead, 14 * s) + text_w(action, 14 * s) + (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
   local bh = 44 * s
   local x = 24 * s
-  local y = vis and (st.vh - st.bar_h() * s - 16 * s - bh) or (st.vh - 32 * s - bh)
+  local y = st.resumed_y(vis, now)
   local hov = within(x, y, bw, bh)
   fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.scrim, hov and 0 or SCRIM_A)
   stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
@@ -2301,12 +2308,14 @@ local SET_ACT = {
 local ov = mp.create_osd_overlay('ass-events')
 local was_visible = false
 
--- While the controls cover the bottom of the picture, lift dialogue above them.
--- Only the part of the bar that overlaps the video counts (a bottom letterbox absorbs it).
+-- While the controls cover the bottom of the picture, lift dialogue above them, and above the
+-- "Resumed at" note while it shows. Only the part that overlaps the video counts (a bottom
+-- letterbox absorbs it).
 local sub_pos_set = 100
-local function lift_subs(vis)
+local function lift_subs(vis, now)
   local pos = 100
-  if cfg.lift_subs and vis and not st.idle then
+  local note = st.resumed_y(vis, now)
+  if cfg.lift_subs and (vis or note) and not st.idle then
     local mt, mb = st.mt or 0, st.mb or 0
     if OPT.android and not st.sheet_top() then
       -- plain-text subtitles use the whole window, black bars included (sub-use-margins);
@@ -2315,7 +2324,9 @@ local function lift_subs(vis)
       if codec ~= '' and codec ~= 'ass' and codec ~= 'ssa' then mt, mb = 0, 0 end
     end
     local vid_h = st.h - mt - mb
-    local overlap = (st.h - mb) - (st.vh - st.bar_h() * st.s - 8 * st.s)
+    local floor = vis and (st.vh - st.bar_h() * st.s - 8 * st.s) or st.h
+    if note then floor = math.min(floor, note - 8 * st.s) end
+    local overlap = (st.h - mb) - floor
     if vid_h > 0 and overlap > 0 then pos = math.max(50, math.floor(100 - overlap / vid_h * 100)) end
   end
   if pos ~= sub_pos_set then
@@ -2337,7 +2348,7 @@ render = function()
   else
     local vis = controls_visible(now)
     was_visible = vis
-    lift_subs(vis)
+    lift_subs(vis, now)
     if vis then
       draw_top(vw)
       draw_bar(vw)
