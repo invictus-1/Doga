@@ -19,4 +19,14 @@ $sh = "set -e; cd $bs; for f in $libs; do $strip --strip-unneeded -o '$to'/`$f p
       "git -C deps/mpv describe --tags --always > '$to'/mpv-version.txt; git -C deps/ffmpeg describe --tags --always > '$to'/ffmpeg-version.txt"
 wsl -d $Distro --exec bash -c $sh
 if ($LASTEXITCODE -ne 0) { throw "copying the engine failed" }
+# FFmpeg and mpv keep their configure lines (and libplacebo a header path) as text, and those name
+# the WSL user's home. These libraries ship in the APK, so the name is overwritten with x's of the
+# same length: only those strings change, nothing in the files moves.
+$user = (wsl -d $Distro --exec whoami).Trim()
+$latin1 = [Text.Encoding]::Latin1
+$find, $put = "/home/$user/", ("/home/" + ('x' * $user.Length) + "/")
+foreach ($f in Get-ChildItem $out -Filter '*.so') {
+    $text = $latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
+    if ($text.Contains($find)) { [IO.File]::WriteAllBytes($f.FullName, $latin1.GetBytes($text.Replace($find, $put))) }
+}
 Get-ChildItem $out | Select-Object Name, @{ n = 'MB'; e = { [math]::Round($_.Length / 1MB, 1) } } | Format-Table -AutoSize

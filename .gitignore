@@ -13,3 +13,8 @@
 /android/app/src/main/jniLibs
 /android/app/src/main/assets
 /android/local.properties
+
+# Android signing keys never go in the repo
+*.jks
+*.keystore
+*.pass

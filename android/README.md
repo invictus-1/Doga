@@ -37,3 +37,14 @@ and WSL (Ubuntu) for the engine.
    ```
 
 The app version comes from the root `Cargo.toml`, so Windows and Android releases share it.
+
+## Release builds
+
+`.\android\build.ps1 -Release` signs with the release key, which never goes in the repo:
+`%USERPROFILE%\.doga-release\android-release.jks` (PKCS12, alias `doga`) with its password in
+`android-release.pass` beside it, or wherever `DOGA_ANDROID_KEYSTORE` points. Without the key a
+release build stops rather than falling back to the debug key. Keep a backup of both files:
+updates only install over an APK signed with the same key.
+
+The build also refuses to package libraries that name a user of the build machine;
+`engine.ps1` blanks the WSL home path that FFmpeg and mpv record in their build strings.

@@ -16,6 +16,11 @@ if ($jdk) { $env:JAVA_HOME = $jdk.FullName }
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
 $engine = Join-Path $root 'vendor\android\arm64-v8a'
 if (-not (Test-Path (Join-Path $engine 'libmpv.so'))) { throw "no engine in ${engine}: run android\engine.ps1 first" }
+if ($Release) {
+    # the release key stays outside the repo (see app\build.gradle.kts)
+    $key = if ($env:DOGA_ANDROID_KEYSTORE) { $env:DOGA_ANDROID_KEYSTORE } else { Join-Path $env:USERPROFILE '.doga-release\android-release.jks' }
+    if (-not (Test-Path $key) -or -not (Test-Path ($key -replace '\.jks$', '.pass'))) { throw "no release key at ${key} (and its .pass beside it)" }
+}
 
 # 1. native half (Rust)
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = Join-Path $ndk 'toolchains\llvm\prebuilt\windows-x86_64\bin\aarch64-linux-android28-clang.cmd'
@@ -31,6 +36,16 @@ $assets = Join-Path $here 'app\src\main\assets\ui'
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($f in 'doga.lua', 'kit.lua', 'input.conf') { Copy-Item (Join-Path $root "ui\$f") $assets -Force }
 foreach ($d in 'fonts', 'licenses') { Copy-Item (Join-Path $root "ui\$d") $assets -Recurse -Force }
+if ($Release) {
+    # a release is published: no user names from this PC or from WSL in what ships
+    $names = @("\$env:USERNAME\", "/$env:USERNAME/")
+    $wslUser = try { (wsl --exec whoami 2>$null) } catch { $null }
+    if ($wslUser) { $names += "/home/$($wslUser.Trim())/" }
+    foreach ($f in Get-ChildItem $jni -Filter '*.so') {
+        $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes($f.FullName))
+        foreach ($n in $names) { if ($text.IndexOf($n, [StringComparison]::OrdinalIgnoreCase) -ge 0) { throw "$($f.Name) holds a user name: rerun android\engine.ps1" } }
+    }
+}
 
 # 3. the APK
 Push-Location $here

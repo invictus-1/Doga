@@ -10,6 +10,13 @@ val doga: String = rootDir.resolve("../Cargo.toml").readLines()
     .first { it.startsWith("version") }.substringAfter('"').substringBefore('"')
 val (major, minor, patch) = doga.split('.').map { it.toInt() }
 
+// The release key lives outside the repo (never commit it): %USERPROFILE%\.doga-release\
+// android-release.jks, its password in android-release.pass beside it. DOGA_ANDROID_KEYSTORE
+// points elsewhere. Without it a release build comes out unsigned rather than debug-signed.
+val releaseKey = File(System.getenv("DOGA_ANDROID_KEYSTORE")
+    ?: "${System.getProperty("user.home")}/.doga-release/android-release.jks")
+val releasePass = File(releaseKey.path.removeSuffix(".jks") + ".pass")
+
 android {
     compileSdk = 37
     namespace = "io.github.invictus1.doga"
@@ -21,10 +28,19 @@ android {
         versionName = doga
         ndk { abiFilters += listOf("arm64-v8a") }
     }
+    if (releaseKey.isFile && releasePass.isFile) {
+        signingConfigs.create("release") {
+            storeFile = releaseKey
+            storeType = "PKCS12"
+            storePassword = releasePass.readText().trim()
+            keyAlias = "doga"
+            keyPassword = storePassword
+        }
+    }
     buildTypes {
         getByName("release") {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
         }
     }
     compileOptions {
