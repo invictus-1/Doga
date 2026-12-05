@@ -660,9 +660,9 @@ local function apply_margin()
   local ratio = (st.panel and st.w > 0) and (panel_w() / st.w) or 0
   mp.set_property_number('video-margin-ratio-right', ratio)
   mp.set_property_number('video-margin-ratio-bottom', (top and st.h > 0) and (st.h - top) / st.h or 0)
-  -- plain-text subtitles may sit in the black bars; with the sheet open they would sit under it,
-  -- so they stay on the picture then
-  if OPT.android then mp.set_property_bool('sub-use-margins', not top) end
+  -- plain-text subtitles may sit in the black bars; with the panel open (beside the picture or
+  -- under it) the margins include the panel, so they stay on the picture then
+  if OPT.android then mp.set_property_bool('sub-use-margins', not st.panel) end
 end
 
 local function controls_visible(now)
@@ -2317,7 +2317,7 @@ local function lift_subs(vis, now)
   local note = st.resumed_y(vis, now)
   if cfg.lift_subs and (vis or note) and not st.idle then
     local mt, mb = st.mt or 0, st.mb or 0
-    if OPT.android and not st.sheet_top() then
+    if OPT.android and not st.panel then
       -- plain-text subtitles use the whole window, black bars included (sub-use-margins);
       -- styled ones stay on the picture
       local codec = mp.get_property('current-tracks/sub/codec', '')
