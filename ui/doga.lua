@@ -637,12 +637,15 @@ end)
 -- Layout constants (CSS px, multiplied by st.s)
 ---------------------------------------------------------------------------
 local BAR_H, TOP_H, PANEL_W, ROW_H = 80, 48, 320, 48
+-- A phone held upright is too narrow for one row of controls: the bar gets a second row
+function st.narrow_bar() return OPT.android and st.w < 600 * st.s end
+function st.bar_h() return st.narrow_bar() and BAR_H + 44 or BAR_H end
 
 -- A phone held upright has no room beside the video: the panel becomes a sheet under it,
 -- full width, and the video with its controls keeps the top (st.vh tall).
 function st.sheet_top()
   if not (OPT.android and st.panel and st.h > st.w) then return nil end
-  return r(math.min(st.h * 0.5, st.w * 9 / 16 + BAR_H * st.s))
+  return r(math.min(st.h * 0.5, st.w * 9 / 16 + st.bar_h() * st.s))
 end
 local function panel_w()
   if not st.panel or st.sheet_top() then return 0 end
@@ -657,6 +660,9 @@ local function apply_margin()
   local ratio = (st.panel and st.w > 0) and (panel_w() / st.w) or 0
   mp.set_property_number('video-margin-ratio-right', ratio)
   mp.set_property_number('video-margin-ratio-bottom', (top and st.h > 0) and (st.h - top) / st.h or 0)
+  -- plain-text subtitles may sit in the black bars; with the sheet open they would sit under it,
+  -- so they stay on the picture then
+  if OPT.android then mp.set_property_bool('sub-use-margins', not top) end
 end
 
 local function controls_visible(now)
@@ -666,7 +672,7 @@ local function controls_visible(now)
   if not st.inside then return false end
   if now - st.last_move < 1.5 then return true end
   local vw = st.w - panel_w()
-  return st.mx < vw and (st.my > st.vh - BAR_H * st.s or st.my < TOP_H * st.s)
+  return st.mx < vw and (st.my > st.vh - st.bar_h() * st.s or st.my < TOP_H * st.s)
 end
 
 ---------------------------------------------------------------------------
@@ -806,9 +812,9 @@ end
 
 local function draw_bar(vw)
   local s, h = st.s, st.vh
-  local by = h - BAR_H * s
-  fill(rect(0, by, vw, BAR_H * s), T.scrim, SCRIM_A)
-  zone('bar', 0, by, vw, BAR_H * s)
+  local by = h - st.bar_h() * s
+  fill(rect(0, by, vw, st.bar_h() * s), T.scrim, SCRIM_A)
+  zone('bar', 0, by, vw, st.bar_h() * s)
 
   -- seek bar
   local sx, sw, sy = 16 * s, vw - 32 * s, by + 8 * s
@@ -870,6 +876,28 @@ local function draw_bar(vw)
   local dur_s = fmt_time(st.dur)
   local sub_l, aud_l = chip_label('sub'), chip_label('audio')
   local sub_k, aud_k = hotkey_label('sub'), hotkey_label('audio')
+  if OPT.android then sub_k, aud_k = nil, nil end -- no keyboard on a phone
+  if st.narrow_bar() then
+    -- upright phone: play, skip, mute and the time on the first row; the track chips (left)
+    -- and the panel buttons (right) on the second. Hardware keys do the volume.
+    local x = 16 * s
+    ibtn('play', x, ry, st.paused and 'play' or 'pause', { primary = true }); x = x + 44 * s
+    ibtn('back', x, ry, 'back'); x = x + 40 * s
+    ibtn('fwd', x, ry, 'fwd'); x = x + 44 * s
+    ibtn('mute', x, ry, st.mute and 'mute' or 'vol'); x = x + 48 * s
+    local with_dur = x + text_w(now_s .. ' / ' .. dur_s, 13 * s, true) + 16 * s <= vw
+    txt(x, cy, now_s .. (with_dur and ('{\\1c&H' .. T.muted .. '&}\\h/\\h' .. dur_s) or ''), { size = 13, mono = true, weight = 500, raw = true })
+    local ry2 = ry + 44 * s
+    local rx = vw - 16 * s - 40 * s
+    ibtn('playlist', rx, ry2, 'list', { on = st.panel })
+    rx = rx - 40 * s; ibtn('info', rx, ry2, 'info', { on = st.info })
+    local aw, sw2 = chip_w(aud_l), chip_w(sub_l)
+    if 16 * s + aw + 8 * s + sw2 + 8 * s <= rx then
+      chip('chip-audio', 16 * s + aw, ry2 + 20 * s, 'audio', aud_l)
+      chip('chip-sub', 16 * s + aw + 8 * s + sw2, ry2 + 20 * s, 'subs', sub_l)
+    end
+    return
+  end
   local show_dur, show_vol, show_chips = true, true, true
   local function need()
     local left = (16 + 44 + 40 + 44 + 44 + (show_vol and 88 or 0)) * s
@@ -916,10 +944,16 @@ end
 
 local function draw_menu(vw)
   local s = st.s
-  local cols = { { kind = 'audio', label = 'Audio · ' .. hotkey_label('audio'), items = tracks_of('audio') },
-                 { kind = 'sub', label = 'Subtitles · ' .. hotkey_label('sub'), items = tracks_of('sub') } }
+  local function head(name, id) return OPT.android and name or (name .. ' · ' .. hotkey_label(id)) end -- no keys on a phone
+  local cols = { { kind = 'audio', label = head('Audio', 'audio'), items = tracks_of('audio') },
+                 { kind = 'sub', label = head('Subtitles', 'sub'), items = tracks_of('sub') } }
   table.insert(cols[2].items, 1, { off = true, id = 'no', type = 'sub', selected = not selected('sub') })
   local colw, pad, gap = 248 * s, 16 * s, 24 * s
+  if pad * 2 + colw * 2 + gap > vw - 16 * s then
+    -- too narrow for both lists: only the one whose chip was tapped, as wide as there is room
+    cols = { st.menu == 'chip-sub' and cols[2] or cols[1] }
+    colw = math.min(360 * s, vw - 16 * s - pad * 2)
+  end
   local function row_h(t) return (t.off or track_meta(t) == '') and 36 * s or ROW_H * s end
   local heights = {}
   for ci, c in ipairs(cols) do
@@ -927,10 +961,10 @@ local function draw_menu(vw)
     for _, t in ipairs(c.items) do hsum = hsum + row_h(t) end
     heights[ci] = hsum
   end
-  local ph = pad + 22 * s + math.max(heights[1], heights[2], 36 * s) + pad
-  local pw = pad * 2 + colw * 2 + gap
+  local ph = pad + 22 * s + math.max(heights[1], heights[2] or 0, 36 * s) + pad
+  local pw = pad * 2 + colw * #cols + gap * (#cols - 1)
   local px = math.max(8 * s, vw - 16 * s - pw)
-  local py = st.vh - BAR_H * s - 8 * s - ph
+  local py = math.max(8 * s, st.vh - st.bar_h() * s - 8 * s - ph) -- too tall: it may cover the bar
   fill(rect(px, py, pw, ph), '000000', 0x66, '\\blur12')
   fill(cut(px, py, pw, ph, 8 * s), T.surface1)
   stroke(cut(px, py, pw, ph, 8 * s), T.lineStrong, 1 * s)
@@ -1138,7 +1172,7 @@ local function draw_skip(vw, vis, now)
   local s = st.s
   local bw, bh = text_w(label, 14 * s) + 66 * s, 44 * s
   local x = vw - 24 * s - bw
-  local y = vis and (st.vh - BAR_H * s - 16 * s - bh) or (st.vh - 32 * s - bh)
+  local y = vis and (st.vh - st.bar_h() * s - 16 * s - bh) or (st.vh - 32 * s - bh)
   local hov = within(x, y, bw, bh)
   if hov then
     fill(cut(x, y, bw, bh, 8 * s), T.accent)
@@ -1166,7 +1200,7 @@ local function draw_resumed(vw, vis, now)
   local bw = text_w(lead, 14 * s) + text_w(action, 14 * s) + (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
   local bh = 44 * s
   local x = 24 * s
-  local y = vis and (st.vh - BAR_H * s - 16 * s - bh) or (st.vh - 32 * s - bh)
+  local y = vis and (st.vh - st.bar_h() * s - 16 * s - bh) or (st.vh - 32 * s - bh)
   local hov = within(x, y, bw, bh)
   fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.scrim, hov and 0 or SCRIM_A)
   stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
@@ -2266,8 +2300,15 @@ local sub_pos_set = 100
 local function lift_subs(vis)
   local pos = 100
   if cfg.lift_subs and vis and not st.idle then
-    local vid_h = st.h - (st.mt or 0) - (st.mb or 0)
-    local overlap = (st.h - (st.mb or 0)) - (st.vh - BAR_H * st.s - 8 * st.s)
+    local mt, mb = st.mt or 0, st.mb or 0
+    if OPT.android and not st.sheet_top() then
+      -- plain-text subtitles use the whole window, black bars included (sub-use-margins);
+      -- styled ones stay on the picture
+      local codec = mp.get_property('current-tracks/sub/codec', '')
+      if codec ~= '' and codec ~= 'ass' and codec ~= 'ssa' then mt, mb = 0, 0 end
+    end
+    local vid_h = st.h - mt - mb
+    local overlap = (st.h - mb) - (st.vh - st.bar_h() * st.s - 8 * st.s)
     if vid_h > 0 and overlap > 0 then pos = math.max(50, math.floor(100 - overlap / vid_h * 100)) end
   end
   if pos ~= sub_pos_set then
@@ -2293,13 +2334,14 @@ render = function()
     if vis then
       draw_top(vw)
       draw_bar(vw)
-      if st.menu then draw_menu(vw) end
+      if st.menu and not st.sheet_top() then draw_menu(vw) end
     end
     if st.info then draw_info(vw) end
     draw_skip(vw, vis, now)
     draw_resumed(vw, vis, now)
   end
   if st.panel then draw_panel() end
+  if st.menu and st.sheet_top() and not st.idle and was_visible then draw_menu(vw) end
   draw_osd(now)
   if st.cm then draw_context_menu() end
   if st.settings then draw_settings() end
