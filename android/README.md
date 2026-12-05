@@ -7,8 +7,9 @@ and the activity lifecycle (`app/src/main/java/.../MainActivity.kt`).
 
 Work in progress: the core player is there (playback with MediaCodec hardware decoding,
 audio and subtitle tracks, seeking, the folder playlist and series, Continue watching,
-settings). Touch: tap shows or hides the controls, swipe up or down scrolls lists, long press
-opens the menu, Back closes what is open.
+settings), upright or sideways. Touch: tap shows or hides the controls, swipe up or down
+scrolls lists, long press opens the menu, hold a playlist row and drag it to reorder, tap a row
+to play it, Back closes what is open.
 
 ## Building
 

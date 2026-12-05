@@ -43,6 +43,7 @@ local st = {
   menu = nil, panel = false, scroll = 0, info = false,
   drag = nil, osd = nil, osd_until = 0, series = nil,
   last_click = { t = 0, id = nil },
+  vh = 0, panel_y = 0, -- height above the portrait sheet, and where the panel starts
 }
 local settings_path = OPT.datadir ~= '' and utils.join_path(OPT.datadir, 'settings.json') or nil
 local recent_path = OPT.datadir ~= '' and utils.join_path(OPT.datadir, 'recent.json') or nil
@@ -637,13 +638,25 @@ end)
 ---------------------------------------------------------------------------
 local BAR_H, TOP_H, PANEL_W, ROW_H = 80, 48, 320, 48
 
-local function panel_w() return st.panel and r(PANEL_W * st.s) or 0 end
+-- A phone held upright has no room beside the video: the panel becomes a sheet under it,
+-- full width, and the video with its controls keeps the top (st.vh tall).
+function st.sheet_top()
+  if not (OPT.android and st.panel and st.h > st.w) then return nil end
+  return r(math.min(st.h * 0.5, st.w * 9 / 16 + BAR_H * st.s))
+end
+local function panel_w()
+  if not st.panel or st.sheet_top() then return 0 end
+  return r(PANEL_W * st.s)
+end
 local function apply_margin()
   -- opening the panel brings the playing entry to the middle of the list
   if st.panel and not st.panel_was then st.follow = 'center' end
   st.panel_was = st.panel
+  local top = st.sheet_top()
+  st.vh, st.panel_y = top or st.h, top or 0
   local ratio = (st.panel and st.w > 0) and (panel_w() / st.w) or 0
   mp.set_property_number('video-margin-ratio-right', ratio)
+  mp.set_property_number('video-margin-ratio-bottom', (top and st.h > 0) and (st.h - top) / st.h or 0)
 end
 
 local function controls_visible(now)
@@ -653,7 +666,7 @@ local function controls_visible(now)
   if not st.inside then return false end
   if now - st.last_move < 1.5 then return true end
   local vw = st.w - panel_w()
-  return st.mx < vw and (st.my > st.h - BAR_H * st.s or st.my < TOP_H * st.s)
+  return st.mx < vw and (st.my > st.vh - BAR_H * st.s or st.my < TOP_H * st.s)
 end
 
 ---------------------------------------------------------------------------
@@ -792,7 +805,7 @@ local function chapter_at(t)
 end
 
 local function draw_bar(vw)
-  local s, h = st.s, st.h
+  local s, h = st.s, st.vh
   local by = h - BAR_H * s
   fill(rect(0, by, vw, BAR_H * s), T.scrim, SCRIM_A)
   zone('bar', 0, by, vw, BAR_H * s)
@@ -917,7 +930,7 @@ local function draw_menu(vw)
   local ph = pad + 22 * s + math.max(heights[1], heights[2], 36 * s) + pad
   local pw = pad * 2 + colw * 2 + gap
   local px = math.max(8 * s, vw - 16 * s - pw)
-  local py = st.h - BAR_H * s - 8 * s - ph
+  local py = st.vh - BAR_H * s - 8 * s - ph
   fill(rect(px, py, pw, ph), '000000', 0x66, '\\blur12')
   fill(cut(px, py, pw, ph, 8 * s), T.surface1)
   stroke(cut(px, py, pw, ph, 8 * s), T.lineStrong, 1 * s)
@@ -959,26 +972,27 @@ end
 local function draw_panel()
   local s = st.s
   local pw = panel_w()
-  local x0 = st.w - pw
-  fill(rect(x0, 0, pw, st.h), T.surface1)
-  fill(rect(x0, 0, 1 * s, st.h), T.lineStrong)
-  zone('panel', x0, 0, pw, st.h)
+  local x0, y0 = st.w - pw, st.panel_y
+  if st.sheet_top() then pw, x0 = st.w, 0 end
+  fill(rect(x0, y0, pw, st.h - y0), T.surface1)
+  if y0 > 0 then fill(rect(0, y0, pw, 1 * s), T.lineStrong) else fill(rect(x0, 0, 1 * s, st.h), T.lineStrong) end
+  zone('panel', x0, y0, pw, st.h - y0)
   -- head: the two tabs, the current one underlined
   local tab = st.tab or 'playlist'
   local tx = x0 + 16 * s
   for _, tb in ipairs({ { 'playlist', 'PLAYLIST' }, { 'continue', 'CONTINUE WATCHING' } }) do
     local on = tab == tb[1]
     local tw = text_w(tb[2], 11 * s) + 1.5 * #tb[2]
-    local hov = within(tx - 8 * s, 0, tw + 16 * s, TOP_H * s)
-    txt(tx, 24 * s, tb[2], { size = 11, weight = 600, color = (on or hov) and T.ink or T.muted, extra = '\\fsp1.5' })
-    if on then fill(rect(tx, TOP_H * s - 2 * s, tw, 2 * s), T.accent) end
-    zone('pl-tab', tx - 8 * s, 0, tw + 16 * s, TOP_H * s, { tab = tb[1] })
+    local hov = within(tx - 8 * s, y0, tw + 16 * s, TOP_H * s)
+    txt(tx, y0 + 24 * s, tb[2], { size = 11, weight = 600, color = (on or hov) and T.ink or T.muted, extra = '\\fsp1.5' })
+    if on then fill(rect(tx, y0 + TOP_H * s - 2 * s, tw, 2 * s), T.accent) end
+    zone('pl-tab', tx - 8 * s, y0, tw + 16 * s, TOP_H * s, { tab = tb[1] })
     tx = tx + tw + 24 * s
   end
-  if tx + 48 * s < st.w - 92 * s then kctx():motif(st.w - 92 * s - 48 * s, 20 * s, 48 * s, 8 * s, T.lineStrong) end
-  ibtn('pl-open', st.w - 84 * s, 4 * s, 'open')
-  ibtn('pl-close', st.w - 44 * s, 4 * s, 'close')
-  fill(rect(x0, TOP_H * s, pw, 1 * s), T.line)
+  if tx + 48 * s < st.w - 92 * s then kctx():motif(st.w - 92 * s - 48 * s, y0 + 20 * s, 48 * s, 8 * s, T.lineStrong) end
+  ibtn('pl-open', st.w - 84 * s, y0 + 4 * s, 'open')
+  ibtn('pl-close', st.w - 44 * s, y0 + 4 * s, 'close')
+  fill(rect(x0, y0 + TOP_H * s, pw, 1 * s), T.line)
   -- foot
   local foot_h = 56 * s
   local fy = st.h - foot_h
@@ -996,9 +1010,9 @@ local function draw_panel()
   end
   txt(x0 + 16 * s, fy + 18 * s, fit(line1, pw - 32 * s, 12 * s), { size = 12, color = T.muted })
   txt(x0 + 16 * s, fy + 37 * s, fit(line2, pw - 32 * s, 12 * s), { size = 12, color = T.ink })
-  if tab == 'continue' then CW.draw(x0, pw, TOP_H * s, fy); return end
+  if tab == 'continue' then CW.draw(x0, pw, y0 + TOP_H * s, fy); return end
   -- rows
-  local ly, lh = TOP_H * s + 4 * s, fy - TOP_H * s - 8 * s
+  local ly, lh = y0 + TOP_H * s + 4 * s, fy - y0 - TOP_H * s - 8 * s
   local rh = ROW_H * s
   local max_scroll = math.max(0, n * rh - lh)
   -- Follow the playing entry: when it changes (or the panel has just opened) and it isn't in
@@ -1124,7 +1138,7 @@ local function draw_skip(vw, vis, now)
   local s = st.s
   local bw, bh = text_w(label, 14 * s) + 66 * s, 44 * s
   local x = vw - 24 * s - bw
-  local y = vis and (st.h - BAR_H * s - 16 * s - bh) or (st.h - 32 * s - bh)
+  local y = vis and (st.vh - BAR_H * s - 16 * s - bh) or (st.vh - 32 * s - bh)
   local hov = within(x, y, bw, bh)
   if hov then
     fill(cut(x, y, bw, bh, 8 * s), T.accent)
@@ -1152,7 +1166,7 @@ local function draw_resumed(vw, vis, now)
   local bw = text_w(lead, 14 * s) + text_w(action, 14 * s) + (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
   local bh = 44 * s
   local x = 24 * s
-  local y = vis and (st.h - BAR_H * s - 16 * s - bh) or (st.h - 32 * s - bh)
+  local y = vis and (st.vh - BAR_H * s - 16 * s - bh) or (st.vh - 32 * s - bh)
   local hov = within(x, y, bw, bh)
   fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.scrim, hov and 0 or SCRIM_A)
   stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
@@ -1928,7 +1942,37 @@ local ONOFF = { { 'On', true }, { 'Off', false } }
 
 -- Each section returns rows: { h = height, draw = function(x, y, w, clip) }
 -- ctrl_w: how much room (css px) the control on the right needs; the description gets the rest
+-- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
+local function wrap(text, maxw, px, n)
+  local lines, cur = {}, ''
+  for word in text:gmatch('%S+') do
+    local try = cur == '' and word or (cur .. ' ' .. word)
+    if cur ~= '' and #lines < n - 1 and text_w(try, px) > maxw then
+      lines[#lines + 1] = cur; cur = word
+    else
+      cur = try -- the last line takes the rest and is cut below
+    end
+  end
+  lines[#lines + 1] = fit(cur, maxw, px)
+  return lines
+end
+
 local function row(label, desc, control, h, ctrl_w)
+  local nw = st.set_narrow
+  if nw then
+    -- narrow (a phone held upright): label, up to two lines of description, then the control
+    -- on its own line
+    local s = st.s
+    local lines = desc and wrap(desc, nw, 12 * s, 2) or {}
+    local cy = (desc and 44 + 18 * (#lines - 1) or 32) + 16
+    local rh = control and cy + 32 + 16 or cy + 8
+    return { h = rh, draw = function(x, y, w, clip)
+      txt(x, y + (desc and 22 or 32) * s, fit(label, w, 14 * s), { size = 14, weight = 500, extra = clip })
+      for i, l in ipairs(lines) do txt(x, y + (44 + 18 * (i - 1)) * s, l, { size = 12, color = T.muted, extra = clip }) end
+      if control then control(x + w, y + cy * s, clip) end
+      fill(rect(x, y + rh * s - 1 * s, w, 1 * s), T.line, 0, clip)
+    end }
+  end
   return { h = (h or 64) , draw = function(x, y, w, clip)
     local s = st.s
     txt(x, y + (desc and 22 or 32) * s, label, { size = 14, weight = 500, extra = clip })
@@ -1946,22 +1990,24 @@ local function lang_line(kind)
   local pref = st[kind == 'audio' and 'alang' or 'slang']
   return row(kind == 'audio' and 'Preferred audio language' or 'Preferred subtitle language',
     pref and ('Every file opens with ' .. lang_name(pref) .. ' when it has it') or 'Each file\'s default · set it from ' .. (OPT.android and 'the long-press menu' or 'right-click') .. ' › ' .. (kind == 'audio' and 'Audio' or 'Subtitles'),
-    function(rx, y, clip)
-      if pref then sbutton(clip, 'set-clear-lang', rx, y, 'Clear ' .. lang_name(pref), { kind = kind }) end
-    end)
+    pref and function(rx, y, clip)
+      sbutton(clip, 'set-clear-lang', rx, y, 'Clear ' .. lang_name(pref), { kind = kind })
+    end or nil)
 end
 
 local function section_rows(name)
   local s = st.s
   local rows = {}
   if name == 'General' then
-    rows[#rows + 1] = { h = 142, draw = function(x, y, w, clip)
+    local cols = st.set_narrow and 2 or #THEMES
+    local th_h = 40 + math.ceil(#THEMES / cols) * 98 + 4
+    rows[#rows + 1] = { h = th_h, draw = function(x, y, w, clip)
       txt(x, y + 22 * s, 'Theme', { size = 14, weight = 500, extra = clip })
-      local tw = math.min(150 * s, (w - 3 * 12 * s) / 4)
+      local tw = math.min(150 * s, (w - (cols - 1) * 12 * s) / cols)
       local ch = 86 * s
       for i, th in ipairs(THEMES) do
         local c = K.colors(i)
-        local tx, ty = x + (i - 1) * (tw + 12 * s), y + 40 * s
+        local tx, ty = x + (i - 1) % cols * (tw + 12 * s), y + 40 * s + math.floor((i - 1) / cols) * (ch + 12 * s)
         local on = i == theme_i
         fill(cut(tx, ty, tw, ch, 6 * s), c.surface1, 0, clip)
         -- a miniature of the theme's cover: the slab with its kanji, the bright block, the
@@ -1987,7 +2033,7 @@ local function section_rows(name)
         stroke(cut(tx, ty, tw, ch, 6 * s), on and T.accentBright or (within(tx, ty, tw, ch) and T.lineStrong or T.line), on and 2 * s or 1 * s, 0, clip)
         zone('set-theme', tx, ty, tw, ch, { i = i })
       end
-      fill(rect(x, y + 142 * s - 1 * s, w, 1 * s), T.line, 0, clip)
+      fill(rect(x, y + th_h * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
     rows[#rows + 1] = row('Resume where you stopped', 'Reopening a file continues from the same moment, with the same tracks', onoff('resume'))
     rows[#rows + 1] = row('Build the playlist from the folder', 'Opening one episode lines up the rest of its series', onoff('autoplaylist'))
@@ -1998,10 +2044,12 @@ local function section_rows(name)
         function(rx, y, clip) sbutton(clip, 'set-clear-recent', rx, y, 'Clear') end, 64, 110)
     end
     rows[#rows + 1] = row('Back up Continue watching before Clear', 'Clear keeps a copy under Previous · Off clears it for good', onoff('cw_backup'))
-    rows[#rows + 1] = row('Window', 'Opens where and how you left it: on the same monitor, maximized or fitted to the video. Fullscreen is always manual.', nil)
-    rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
-    rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
-      function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)
+    if not OPT.android then -- windows, always-on-top and screenshot keys are desktop things
+      rows[#rows + 1] = row('Window', 'Opens where and how you left it: on the same monitor, maximized or fitted to the video. Fullscreen is always manual.', nil)
+      rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
+      rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
+        function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)
+    end
   elseif name == 'Playback' then
     rows[#rows + 1] = row('Seek step', 'How far ← and → jump', function(rx, y, clip)
       seg(clip, 'seek_step', rx, y, { { '3s', 3 }, { '5s', 5 }, { '10s', 10 }, { '15s', 15 }, { '30s', 30 } }, cfg.seek_step)
@@ -2074,21 +2122,27 @@ local function section_rows(name)
       txt(x, y + 102 * s, 'Plays the file exactly as it was made.', { size = 14, color = T.muted, extra = clip })
       fill(rect(x, y + 132 * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
-    local status = st.update_status or (st.update and ('Version ' .. st.update.version .. ' is available') or 'Checks GitHub daily')
-    rows[#rows + 1] = row('Updates', status, function(rx, y, clip)
-      local bw
-      if st.update then
-        bw = sbutton(clip, 'update', rx, y, 'Update to ' .. st.update.version, nil, true)
-      else
-        bw = sbutton(clip, 'set-check-now', rx, y, 'Check now')
-      end
-      seg(clip, 'updates', rx - bw - 16 * s, y, { { 'Daily', true }, { 'Never', false } }, cfg.updates)
-    end, 64, 400)
+    if not OPT.android then -- updates and the data folder are Windows-only for now
+      local status = st.update_status or (st.update and ('Version ' .. st.update.version .. ' is available') or 'Checks GitHub daily')
+      rows[#rows + 1] = row('Updates', status, function(rx, y, clip)
+        local bw
+        if st.update then
+          bw = sbutton(clip, 'update', rx, y, 'Update to ' .. st.update.version, nil, true)
+        else
+          bw = sbutton(clip, 'set-check-now', rx, y, 'Check now')
+        end
+        seg(clip, 'updates', rx - bw - 16 * s, y, { { 'Daily', true }, { 'Never', false } }, cfg.updates)
+      end, 64, 400)
+    end
     rows[#rows + 1] = row('Engine', 'mpv ' .. (ENGINE.mpv or '') .. ' · FFmpeg ' .. (ENGINE.ffmpeg or '') .. ' · libplacebo (gpu-next, ' .. (OPT.android and 'OpenGL ES' or 'D3D11') .. ')', nil)
-    rows[#rows + 1] = row('Your settings', OPT.portable and 'Portable · kept in the data folder beside doga.exe'
-      or 'Settings, resume positions and recent files stay on this PC, in %APPDATA%\\Doga', function(rx, y, clip)
-      sbutton(clip, 'set-open-data', rx, y, 'Open folder')
-    end, 64, 150)
+    if OPT.android then
+      rows[#rows + 1] = row('Your settings', 'Settings, resume positions and recent files stay on this phone', nil)
+    else
+      rows[#rows + 1] = row('Your settings', OPT.portable and 'Portable · kept in the data folder beside doga.exe'
+        or 'Settings, resume positions and recent files stay on this PC, in %APPDATA%\\Doga', function(rx, y, clip)
+        sbutton(clip, 'set-open-data', rx, y, 'Open folder')
+      end, 64, 150)
+    end
     rows[#rows + 1] = row('Source & licenses', 'MIT · bundles libmpv (GPL-2.0+) and OFL fonts', function(rx, y, clip)
       local w1 = sbutton(clip, 'set-open-url', rx, y, 'Licenses', { url = 'https://github.com/invictus-1/Doga/blob/main/THIRD_PARTY.md' })
       sbutton(clip, 'set-open-url', rx - w1 - 8 * s, y, 'GitHub', { url = 'https://github.com/invictus-1/Doga' })
@@ -2102,8 +2156,10 @@ local function draw_settings()
   local s, W, H = st.s, st.w, st.h
   fill(rect(0, 0, W, H), '000000', 0x50)
   zone('set-backdrop', 0, 0, W, H)
-  local pw = math.min(W - 48 * s, 920 * s)
-  local ph = math.min(H - 48 * s, 640 * s)
+  -- narrow (a phone held upright): the sections become two rows of tabs above the content
+  local narrow = W < 600 * s
+  local pw = narrow and W - 24 * s or math.min(W - 48 * s, 920 * s)
+  local ph = math.min(H - 48 * s, (narrow and 760 or 640) * s)
   local px, py = r((W - pw) / 2), r((H - ph) / 2)
   fill(rect(px, py + 10 * s, pw, ph), '000000', 0x60, '\\blur16')
   fill(cut(px, py, pw, ph, 10 * s), T.surface1)
@@ -2119,19 +2175,28 @@ local function draw_settings()
   if pw >= 420 * s then kctx():motif(cx - 16 * s - 72 * s, py + 28 * s, 72 * s, 8 * s, T.lineStrong) end
   fill(rect(px, py + 64 * s, pw, 1 * s), T.line)
   -- nav
-  local nx, nw = px + 12 * s, 176 * s
+  local nw = narrow and (pw - 24 * s) / 3 or 176 * s
   for i, name in ipairs(SECTIONS) do
-    local y = py + 76 * s + (i - 1) * 42 * s
+    local nx, y = px + 12 * s, py + 76 * s + (i - 1) * 42 * s
+    if narrow then nx, y = nx + (i - 1) % 3 * nw, py + 72 * s + math.floor((i - 1) / 3) * 42 * s end
     local on = S.section == name
     if on or within(nx, y, nw, 40 * s) then fill(rect(nx, y, nw, 40 * s), T.surface2) end
     if on then fill(diamond(nx + 16 * s, y + 20 * s, 4.5 * s), T.accent) end
     txt(nx + 32 * s, y + 20 * s, name, { size = 14, weight = on and 600 or 400, color = on and T.accentBright or T.ink })
     zone('set-nav', nx, y, nw, 40 * s, { name = name })
   end
-  fill(rect(px + 200 * s, py + 65 * s, 1 * s, ph - 65 * s), T.line)
   -- content (scrolls, clipped)
-  local x0, y0 = px + 228 * s, py + 72 * s
-  local w0, h0 = pw - 256 * s, ph - 84 * s
+  local x0, y0, w0, h0
+  if narrow then
+    fill(rect(px, py + 164 * s, pw, 1 * s), T.line)
+    x0, y0 = px + 20 * s, py + 172 * s
+    w0, h0 = pw - 40 * s, ph - 184 * s
+  else
+    fill(rect(px + 200 * s, py + 65 * s, 1 * s, ph - 65 * s), T.line)
+    x0, y0 = px + 228 * s, py + 72 * s
+    w0, h0 = pw - 256 * s, ph - 84 * s
+  end
+  st.set_narrow = narrow and w0 or nil -- read by row() while the rows are built
   local clip = string.format('\\clip(%d,%d,%d,%d)', r(x0 - 12 * s), r(y0), r(x0 + w0 + 12 * s), r(y0 + h0))
   local rows = section_rows(S.section)
   local total = 0
@@ -2202,7 +2267,7 @@ local function lift_subs(vis)
   local pos = 100
   if cfg.lift_subs and vis and not st.idle then
     local vid_h = st.h - (st.mt or 0) - (st.mb or 0)
-    local overlap = BAR_H * st.s + 8 * st.s - (st.mb or 0)
+    local overlap = (st.h - (st.mb or 0)) - (st.vh - BAR_H * st.s - 8 * st.s)
     if vid_h > 0 and overlap > 0 then pos = math.max(50, math.floor(100 - overlap / vid_h * 100)) end
   end
   if pos ~= sub_pos_set then
@@ -2658,7 +2723,7 @@ end
 
 local function row_slot()
   local s = st.s
-  local ly = TOP_H * s + 4 * s
+  local ly = st.panel_y + TOP_H * s + 4 * s
   local slot = math.floor((st.my - ly + st.scroll) / (ROW_H * s) + 0.5) + 1
   return math.max(1, math.min(#st.playlist + 1, slot))
 end
@@ -2757,7 +2822,7 @@ local function on_left(e)
       vol_drag_update(st.drag)
     elseif z.id == 'pl-row' then
       local s = st.s
-      local ly = TOP_H * s + 4 * s
+      local ly = st.panel_y + TOP_H * s + 4 * s
       local row_y = ly + (z.data.i - 1) * ROW_H * s - st.scroll
       st.drag = { id = 'row', from = z.data.i, y0 = st.my, grab = st.my - row_y, moved = false }
       if st.last_click.id == z.data.i and now - st.last_click.t < 0.4 then
@@ -2778,6 +2843,9 @@ local function on_left(e)
     st.drag = nil
     if d and d.id == 'seek' then
       st.drag = d; seek_drag_update(true); st.drag = nil
+    elseif OPT.android and d and d.id == 'row' and not d.moved then
+      -- touch: a tap on an episode plays it (a mouse double-clicks)
+      if d.from - 1 ~= mp.get_property_number('playlist-pos', -1) then mp.commandv('playlist-play-index', d.from - 1) end
     elseif d and d.id == 'row' and d.moved and d.to then
       local from, to = d.from, d.to
       if to ~= from and to ~= from + 1 then
@@ -2807,7 +2875,11 @@ mp.observe_property('mouse-pos', 'native', function(_, m)
   request_render()
 end)
 
-local function in_panel() return st.panel and st.mx >= st.w - panel_w() end
+local function in_panel()
+  if not st.panel then return false end
+  if st.sheet_top() then return st.my >= st.panel_y end
+  return st.mx >= st.w - panel_w()
+end
 local function change_volume(delta)
   local v = math.max(0, math.min(150, (mp.get_property_number('volume') or 100) + delta))
   mp.set_property_number('volume', v)
@@ -3078,7 +3150,7 @@ mp.register_script_message('doga-drop', function(x, y, ...)
     end
     return
   end
-  if st.panel and st.tab ~= 'continue' and x >= st.w - panel_w() and #st.playlist > 0 then
+  if st.panel and st.tab ~= 'continue' and x >= st.w - panel_w() and y >= st.panel_y and #st.playlist > 0 then
     st.mx, st.my = x, y
     local slot = row_slot()
     for i, f in ipairs(media) do mp.commandv('loadfile', f, 'insert-at', tostring(slot - 2 + i)) end

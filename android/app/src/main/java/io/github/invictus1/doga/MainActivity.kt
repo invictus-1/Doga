@@ -3,6 +3,8 @@ package io.github.invictus1.doga
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -12,6 +14,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
@@ -36,6 +39,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        testOrientation(intent)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this)
         setContentView(view)
@@ -65,8 +69,20 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        testOrientation(intent)
         // "Open with Dōga" while it is already open: play it in this window
         filesOf(intent).forEachIndexed { i, f -> Native.cmd("loadfile", f, if (i == 0) "replace" else "append") }
+    }
+
+    // Debug builds only: `am start ... --es doga-orientation portrait|landscape|auto` turns the
+    // app without touching the phone's own rotation settings (for testing both layouts).
+    private fun testOrientation(intent: Intent?) {
+        if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE == 0) return
+        requestedOrientation = when (intent?.getStringExtra("doga-orientation") ?: return) {
+            "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -109,7 +125,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // The UI script works with a mouse. A touch only becomes one once it is clear what it is:
     // a tap is a click where the finger lifted, a sideways drag holds the button down from where
     // it started (the seek bar, the volume), an up-and-down swipe scrolls the list under it
-    // (settings, playlist) and a long press is a right click (the menu).
+    // (settings, playlist). A long press buzzes: lifted there it is a right click (the menu),
+    // moved on it is a drag from where it was held (moving a playlist entry).
 
     private enum class T { NONE, PENDING, DRAG, SCROLL, LONG }
     private var t = T.NONE
@@ -120,7 +137,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private val longPress = Runnable {
         if (t == T.PENDING) {
             t = T.LONG
-            Native.cmd("keypress", "MBTN_RIGHT")
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
     }
 
@@ -162,6 +179,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 }
                 T.DRAG -> mouse(e.x, e.y)
                 T.SCROLL -> scroll(e.y)
+                T.LONG -> if (abs(e.x - x0) > slop || abs(e.y - y0) > slop) {
+                    t = T.DRAG
+                    mouse(x0, y0)
+                    Native.cmd("keydown", "MBTN_LEFT")
+                    mouse(e.x, e.y)
+                }
                 else -> {}
             }
             MotionEvent.ACTION_UP -> {
@@ -176,6 +199,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                         mouse(e.x, e.y)
                         Native.cmd("keyup", "MBTN_LEFT")
                     }
+                    T.LONG -> Native.cmd("keypress", "MBTN_RIGHT")
                     else -> {}
                 }
                 t = T.NONE
