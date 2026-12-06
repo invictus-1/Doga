@@ -314,7 +314,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     /** What mpv opens for this URI: the file's path when it is readable, otherwise a handle. */
     private fun open(uri: Uri): String? {
-        pathOf(uri)?.let { if (File(it).canRead()) return it }
+        // one name per file (/sdcard/… is /storage/emulated/0/…), so Recent and resume see one file
+        pathOf(uri)?.let { val f = File(it); if (f.canRead()) return runCatching { f.canonicalPath }.getOrDefault(it) }
         return try {
             contentResolver.openFileDescriptor(uri, "r")?.let { "fdclose://${it.detachFd()}" }
         } catch (e: Exception) {
