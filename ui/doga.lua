@@ -3141,12 +3141,16 @@ mp.add_key_binding(nil, 'escape', function()
   elseif st.fs then mp.set_property_bool('fullscreen', false) end
   render()
 end)
--- Android's Back: close what is open, the playlist panel last; with nothing open, leave the app.
+-- Android's Back: close what is open, the playlist panel last; then the video, back to the start
+-- screen to pick another (its position saved, as on quit); on the start screen, leave the app.
 mp.register_script_message('doga-back', function()
   if st.settings or st.cm or st.menu or st.drag or st.info then
     mp.command('script-binding doga/escape')
   elseif st.panel then
     st.panel = false; apply_margin(); save_settings(); render()
+  elseif not st.idle then
+    if cfg.resume then mp.command('write-watch-later-config') end
+    mp.command('stop')
   else
     mp.commandv('script-message-to', 'main', 'doga-leave')
   end
