@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Quiet daily update check.
 //!
 //! A few seconds after launch, at most once every 24 hours, ask GitHub for the latest
@@ -11,7 +14,7 @@
 
 use std::ffi::{c_void, OsStr};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::mpv::Mpv;
 use crate::sys;
@@ -154,6 +157,10 @@ pub struct Release {
 /// Pick out the version and the signed installer from GitHub's "latest release" JSON.
 pub fn parse_release(json: &str) -> Option<Release> {
     let version = json_field(json, "tag_name")?.trim_start_matches('v').to_string();
+    // it becomes part of a file name
+    if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
+        return None;
+    }
     let urls: Vec<&str> = json.match_indices("\"browser_download_url\":").filter_map(|(i, _)| json_field(&json[i..], "browser_download_url")).collect();
     let installer = urls.iter().find(|u| u.contains("/Doga-Setup") && u.ends_with(".exe"))?.to_string();
     let signature = urls.iter().find(|u| **u == format!("{installer}.sig"))?.to_string();
@@ -195,7 +202,8 @@ pub fn spawn_daily_check(m: Arc<Mpv>, data: PathBuf) {
             std::thread::sleep(std::time::Duration::from_secs(2));
             notify(&m, &["available", v]);
         }
-        if now().saturating_sub(last) < 24 * 3600 && std::env::var_os("DOGA_UPDATE_FORCE").is_none() {
+        // (a date in the future, from a clock that was wrong, counts as long ago)
+        if now().abs_diff(last) < 24 * 3600 && std::env::var_os("DOGA_UPDATE_FORCE").is_none() {
             return;
         }
         std::thread::sleep(std::time::Duration::from_secs(8)); // never compete with startup
@@ -233,7 +241,10 @@ pub fn spawn_check_now(m: Arc<Mpv>, data: PathBuf) {
 
 /// User clicked "Update": download, verify, hand over to the installer, quit.
 pub fn spawn_install(m: Arc<Mpv>) {
+    static BUSY: Mutex<()> = Mutex::new(());
     std::thread::spawn(move || {
+        // one at a time: two would write the same file
+        let Ok(_busy) = BUSY.try_lock() else { return };
         let fail = |m: &Mpv, why: &str| notify(m, &["error", why]);
         let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
         let rel = match https_get(&url, Some("application/vnd.github+json"), |_, _| {}).ok().and_then(|b| parse_release(&String::from_utf8_lossy(&b))) {

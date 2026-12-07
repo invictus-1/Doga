@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Minimal libmpv binding, loaded at runtime (libmpv-2.dll on Windows, libmpv.so on Android).
 //! Only the handful of client API calls the host needs.
 
@@ -165,7 +168,26 @@ impl Mpv {
 
     pub fn initialize(&self) -> Result<(), String> {
         let rc = unsafe { (self.api.initialize)(self.h) };
-        if rc < 0 { Err(self.err(rc)) } else { Ok(()) }
+        if rc < 0 {
+            return Err(self.err(rc));
+        }
+        self.stay_offline();
+        Ok(())
+    }
+
+    /// A "video" can really be a list of web addresses, and opening it would contact them. FFmpeg
+    /// may only read files, and the formats that fetch other files (web streams) are left out.
+    fn stay_offline(&self) {
+        const FILES: &str = "file,fd,data,crypto";
+        self.set_prop("stream-lavf-o", &format!("protocol_whitelist=%{}%{FILES}", FILES.len()));
+        let mut o = format!("protocol_whitelist=%{}%{FILES}", FILES.len());
+        let all = self.get_prop("demuxer-lavf-list").unwrap_or_default();
+        let ok: Vec<&str> = all.split(',').filter(|f| !matches!(*f, "" | "hls" | "applehttp" | "dash" | "concat" | "imf" | "sdp" | "rtsp" | "rtp" | "sap")).collect();
+        if !ok.is_empty() {
+            let ok = ok.join(",");
+            o += &format!(",format_whitelist=%{}%{ok}", ok.len());
+        }
+        self.set_prop("demuxer-lavf-o", &o);
     }
 
     pub fn set_prop(&self, name: &str, value: &str) {

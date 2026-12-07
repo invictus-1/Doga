@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Win32 pieces for the installer: compression, registry, shortcuts, known folders,
 //! folder picker, shell notifications. Declared by hand (no dependencies).
 
@@ -99,6 +102,22 @@ pub fn monitors() -> Vec<String> {
     let mut list: Vec<String> = Vec::new();
     unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), collect_monitor, &mut list as *mut Vec<String> as isize) };
     list
+}
+
+/// The PC's memory in MB.
+pub fn memory_mb() -> u64 {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetPhysicallyInstalledSystemMemory(kb: *mut u64) -> i32;
+        fn GlobalMemoryStatusEx(s: *mut [u64; 8]) -> i32;
+    }
+    let mut kb = 0u64;
+    if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) } != 0 {
+        return kb / 1024;
+    }
+    // MEMORYSTATUSEX: its size and the load in the first eight bytes, then the total
+    let mut s = [64u64, 0, 0, 0, 0, 0, 0, 0];
+    if unsafe { GlobalMemoryStatusEx(&mut s) } != 0 { s[1] >> 20 } else { 8192 }
 }
 
 /// Display scale (1.0 at 96 DPI, 1.5 at 144 DPI…).

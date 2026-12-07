@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Moving previews for the Library page: the video under the pointer plays, silent, in its card.
 //!
 //! A hidden libmpv of its own (like `thumbs.rs` and `posters.rs`) plays the file at card size, and
@@ -89,13 +92,13 @@ fn run(main: Arc<Mpv>, dll: PathBuf, rx: Receiver<Cmd>) {
             m.set_prop(
                 "vf",
                 &format!(
-                    "lavfi=[fps=24,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black]",
+                    "lavfi=[fps=24,scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black,setsar=1]",
                     w = req.w,
                     h = req.h
                 ),
             );
             m.set_prop("start", &req.start());
-            let _ = m.command(&["loadfile", &req.path, "replace"]);
+            let _ = m.command(&["loadfile", crate::thumbs::video(&req.path), "replace"]);
             let loaded = wait_for(m, Duration::from_secs(8), |ev| match ev {
                 Ev::FileLoaded => Some(true),
                 Ev::EndFile => Some(false),

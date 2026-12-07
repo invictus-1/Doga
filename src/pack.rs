@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Single-file installer payload.
 //!
 //! `Dōga-Setup.exe` is doga.exe with a compressed payload appended:
@@ -125,6 +128,9 @@ pub fn build(out: &Path, root: &Path) -> Result<(), String> {
     };
     let mut files: Vec<(String, PathBuf)> = vec![("libmpv-2.dll".into(), root.join("vendor/mpv/libmpv-2.dll"))];
     walk(&root.join("ui"), root, &mut files);
+    for (name, src) in [("LICENSE.txt", "LICENSE"), ("ADDITIONAL-TERMS.md", "ADDITIONAL-TERMS.md"), ("THIRD_PARTY.md", "THIRD_PARTY.md")] {
+        files.push((format!("ui/licenses/{name}"), root.join(src)));
+    }
     for (_, p) in &files {
         if !p.is_file() {
             return Err(format!("missing {}", p.display()));

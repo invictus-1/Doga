@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 -- Dōga Setup: drawn by the same engine and kit as the player.
 -- Screens: welcome (where + options) → installing (seek-bar progress) → done | error.
 
@@ -13,6 +16,7 @@ local OPT = {
   existing = mp.get_opt('setup-existing') == 'yes',
   dry = mp.get_opt('setup-dryrun') == 'yes',
   auto = mp.get_opt('setup-auto') == 'yes',
+  open = mp.get_opt('setup-open') ~= 'no', -- after an update: open Dōga, or just close (Seikatsu's updates)
   desktop = mp.get_opt('setup-desktop') ~= 'no',
   assoc = mp.get_opt('setup-assoc') ~= 'no',
 }
@@ -213,7 +217,7 @@ mp.add_periodic_timer(1 / 60, function()
       start_install()
     elseif st.screen == 'done' and not st.auto_launched and now - st.screen_t0 > 1.2 then
       st.auto_launched = true
-      mp.commandv('script-message-to', 'main', 'setup-launch', st.dir)
+      if OPT.open then mp.commandv('script-message-to', 'main', 'setup-launch', st.dir) else mp.commandv('quit') end
     end
   end
   if now - st.t0 < 1.5 or now - st.screen_t0 < 0.4 or st.screen == 'installing' then render() end

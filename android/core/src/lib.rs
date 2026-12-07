@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Dōga for Android, native half: the same engine, series detection, scrub previews and
 //! posters as the Windows app (the files under `src/` are shared, not copied), driven from
 //! a small Kotlin activity through a handful of JNI calls.
@@ -48,9 +51,9 @@ pub(crate) struct App {
     pub from_core: Mutex<Receiver<String>>,
     /// global reference to the Surface mpv draws on (0 = none)
     pub surface: Mutex<usize>,
-    /// files from the launch, opened once there is a Surface (opened before it, mpv finds no
-    /// video output and turns the picture off for that file)
-    pub pending: Mutex<Vec<String>>,
+    /// files (and the titles to show) that came without a Surface, opened once there is one
+    /// (opened before it, mpv finds no video output and turns the picture off for that file)
+    pub pending: Mutex<Vec<(String, String)>>,
 }
 
 pub(crate) static APP: OnceLock<App> = OnceLock::new();
@@ -66,15 +69,15 @@ pub(crate) fn log(msg: &str) {
     unsafe { __android_log_write(4, t.as_ptr(), m.as_ptr()) };
 }
 
-/// Create, configure and start the engine. `files`: paths to open first (from the intent).
-pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> Result<(), String> {
+/// Create, configure and start the engine. `has_file`: a video from the intent follows (`open`).
+pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool) -> Result<(), String> {
     if APP.get().is_some() {
         return Ok(());
     }
     let _ = std::fs::create_dir_all(data);
     let lib = PathBuf::from("libmpv.so");
     let mpv = Mpv::load(&lib)?;
-    configure(&mpv, ui, data, scale, !files.is_empty());
+    configure(&mpv, ui, data, scale, has_file);
     mpv.initialize()?;
     let mpv = Arc::new(mpv);
     let (tx, rx) = channel();
@@ -83,7 +86,7 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> R
         to_java: Mutex::new(Some(tx)),
         from_core: Mutex::new(rx),
         surface: Mutex::new(0),
-        pending: Mutex::new(files),
+        pending: Mutex::new(Vec::new()),
     });
 
     let thumbs = thumbs::spawn(mpv.clone(), lib.clone());
@@ -95,6 +98,18 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> R
         .spawn(move || event_loop(mpv, data, thumbs, posters, preview))
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Play these files: the first at once, the rest queued behind it.
+pub(crate) fn play(m: &Mpv, files: &[(String, String)]) {
+    for (i, (f, title)) in files.iter().enumerate() {
+        let mode = if i == 0 { "replace" } else { "append" };
+        let _ = match title.as_str() {
+            "" => m.command(&["loadfile", f, mode]),
+            // another app wrote this text, so it goes in with its length, never as more options
+            t => m.command(&["loadfile", f, mode, "-1", &format!("force-media-title={}", opt_quote(t))]),
+        };
+    }
 }
 
 fn to_java(msg: &str) {
@@ -226,8 +241,9 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
     m.opt("replaygain", "no");
 
     m.opt("cache", "yes");
-    m.opt("demuxer-max-bytes", "256MiB");
-    m.opt("demuxer-max-back-bytes", "256MiB");
+    // (a phone's storage is quick, and an app that takes less memory is kept longer in the background)
+    m.opt("demuxer-max-bytes", "64MiB");
+    m.opt("demuxer-max-back-bytes", "32MiB");
     m.opt("demuxer-readahead-secs", "30");
 
     // subtitles and on-screen text: the bundled fonts, as on Windows

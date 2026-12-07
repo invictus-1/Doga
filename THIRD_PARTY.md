@@ -1,6 +1,6 @@
 # Third-party components
 
-Dōga's own code (`src/`, `ui/*.lua`, `build.rs`, `tools/`, `assets/`) is MIT-licensed (see `LICENSE`). The installer also ships:
+Dōga's own code (`src/`, `ui/*.lua`, `build.rs`, `tools/`, `assets/`) is under the GPLv3 with additional terms (see `LICENSE` and `ADDITIONAL-TERMS.md`). The installer also ships:
 
 | Component | Where | License |
 | --- | --- | --- |
@@ -9,4 +9,4 @@ Dōga's own code (`src/`, `ui/*.lua`, `build.rs`, `tools/`, `assets/`) is MIT-li
 | JetBrains Mono | `ui/fonts/JetBrainsMono-*.ttf` | SIL OFL 1.1 (`ui/licenses/OFL-JetBrainsMono.txt`) |
 | Noto Sans | `ui/fonts/NotoSans-SemiBold.ttf` | SIL OFL 1.1 (`ui/licenses/OFL-NotoSans.txt`) |
 
-`libmpv-2.dll` isn't in this repository. Put it in `vendor/mpv/` to build (see README). Because the bundled libmpv is GPL, an installer that includes it is distributed under the GPL's terms. Dōga's MIT code is compatible with that, and its full source is here.
+`libmpv-2.dll` isn't in this repository. Put it in `vendor/mpv/` to build (see README). The bundled libmpv is GPL too, so the installer as a whole is under the GPL's terms. Dōga's full source is here.

@@ -36,6 +36,7 @@ $assets = Join-Path $here 'app\src\main\assets\ui'
 New-Item -ItemType Directory -Force $assets | Out-Null
 foreach ($f in 'doga.lua', 'kit.lua', 'input.conf') { Copy-Item (Join-Path $root "ui\$f") $assets -Force }
 foreach ($d in 'fonts', 'licenses') { Copy-Item (Join-Path $root "ui\$d") $assets -Recurse -Force }
+foreach ($f in 'LICENSE', 'ADDITIONAL-TERMS.md', 'THIRD_PARTY.md') { Copy-Item (Join-Path $root $f) (Join-Path $assets 'licenses') -Force }
 if ($Release) {
     # a release is published: no user names from this PC or from WSL in what ships
     $names = @("\$env:USERNAME\", "/$env:USERNAME/")

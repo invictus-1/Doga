@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 package io.github.invictus1.doga
 
 import android.Manifest
@@ -15,6 +18,7 @@ import android.os.Looper
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
 import android.view.Choreographer
 import android.view.HapticFeedbackConstants
@@ -22,16 +26,17 @@ import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.VelocityTracker
+import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.OverScroller
-import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.abs
 
 /**
@@ -45,11 +50,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var started = false
     private var updater: Updater? = null
     private var media: Media? = null
+    // asking another app for a file can take as long as its download: never on the main thread
+    private val files = Executors.newSingleThreadExecutor()
+
+    companion object {
+        /** The engine outlives an activity, so its messages go to whichever one is there now. */
+        @Volatile private var current: MainActivity? = null
+        private var running = false
+    }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         testOrientation(intent)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         view = SurfaceView(this)
         setContentView(view)
         immersive()
@@ -58,24 +70,51 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         val ui = unpackUi()
         val data = File(filesDir, "data")
-        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, filesOf(intent))
+        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, intent?.action == Intent.ACTION_VIEW)
         if (err != null) {
             android.widget.Toast.makeText(this, "Dōga could not start: $err", android.widget.Toast.LENGTH_LONG).show()
             finish()
             return
         }
         started = true
+        current = this
         // Back goes to the UI script first: it closes what is open, or says "back" to leave.
-        // (Android 16+ no longer calls onBackPressed for apps that target it.)
-        onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback)
+        // (Android 16+ no longer calls onBackPressed for apps that target it; before 13 there is
+        // nothing else.)
+        if (Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) { back() }
+        }
         updater = Updater(this, data).also { it.testIntent(intent); it.register(); it.daily() }
         media = Media(this).also { it.foreground(true) }
-        Thread({
-            while (true) {
-                val ev = Native.nextEvent() ?: break
-                main.post { onCoreEvent(ev) }
-            }
-        }, "doga-java-events").start()
+        // an activity Android made anew (another font size, say) finds its video still playing
+        if (!running || state == null) openIntent(intent)
+        if (!running) {
+            running = true
+            val ui = main
+            Thread({
+                while (true) {
+                    val ev = Native.nextEvent() ?: break
+                    ui.post { current?.onCoreEvent(ev) }
+                }
+                running = false
+            }, "doga-java-events").start()
+        }
+    }
+
+    private fun back() = Native.cmd("script-message-to", "doga", "doga-back")
+
+    @android.annotation.SuppressLint("GestureBackNavigation") // 13 and newer: registered in onCreate
+    @Deprecated("Android 12 and older")
+    override fun onBackPressed() = back()
+
+    /** Start another app's screen, if the phone has one for this. */
+    private fun launch(i: Intent, request: Int? = null) {
+        try {
+            @Suppress("DEPRECATION")
+            if (request == null) startActivity(i) else startActivityForResult(i, request)
+        } catch (_: Exception) {
+            android.widget.Toast.makeText(this, "This phone has no app for that", android.widget.Toast.LENGTH_LONG).show()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -83,7 +122,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         testOrientation(intent)
         updater?.testIntent(intent)
         // "Open with Dōga" while it is already open: play it in this window
-        filesOf(intent).forEachIndexed { i, f -> Native.cmd("loadfile", f, if (i == 0) "replace" else "append") }
+        openIntent(intent)
     }
 
     // Debug builds only: `am start ... --es doga-orientation portrait|landscape|auto` turns the
@@ -105,6 +144,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     override fun onDestroy() {
         updater?.unregister()
         media?.release()
+        files.shutdown()
+        if (current === this) current = null
         super.onDestroy()
     }
 
@@ -115,23 +156,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
+        updater?.resumed(true)
         if (started) { // back from Android's settings: file access may have changed
             tellFiles()
             tellVideos()
         }
     }
 
+    override fun onPause() {
+        super.onPause()
+        updater?.resumed(false)
+    }
+
     override fun onStop() {
         super.onStop()
-        // nobody is watching: pause (the position is saved on quit as usual)
+        // nobody is watching: pause. Android may end the app any time from here on, so
+        // "doga-away" also saves the position.
         if (started) {
             Native.cmd("set", "pause", "yes")
             Native.cmd("script-message-to", "doga", "doga-away")
         }
         media?.foreground(false)
     }
-
-    private val backCallback = OnBackInvokedCallback { Native.cmd("script-message-to", "doga", "doga-back") }
 
     private fun onCoreEvent(ev: String) {
         when {
@@ -145,13 +191,25 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ev == "lib-ask" -> askVideos()
             ev == "scroll-end" -> fling.forceFinished(true)
             ev == "files-access" -> openFilesAccess()
-            ev.startsWith("playing ") -> ev.split(" ", limit = 3).let { media?.playing(it[1] == "yes", it.getOrElse(2) { "" }) }
-            ev.startsWith("url ") -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
+            ev.startsWith("playing ") -> ev.split(" ", limit = 3).let {
+                // the screen stays on while a video plays, not on the start screen or on pause
+                val on = WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                if (it[1] == "yes") window.addFlags(on) else window.clearFlags(on)
+                media?.playing(it[1] == "yes", it.getOrElse(2) { "" })
+            }
+            ev.startsWith("url ") -> launch(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
         }
     }
 
     // Fullscreen: the bars come back with a swipe from the edge and leave again by themselves.
     private fun immersive() {
+        if (Build.VERSION.SDK_INT < 30) {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            return
+        }
         window.insetsController?.let {
             it.hide(WindowInsets.Type.systemBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -313,7 +371,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         try {
             startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
         } catch (_: Exception) {
-            startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
         }
     }
 
@@ -356,18 +414,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private fun pickFiles() {
         // open by path where Android allows it (resume, series and subtitles need the real file)
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(arrayOf(Manifest.permission.READ_MEDIA_VIDEO), permRequest)
-            return
-        }
+        if (checkSelfPermission(videosPermission) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(videosPermission), permRequest)
+        } else showPicker()
+    }
+
+    private fun showPicker() {
         val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = "video/*"
             putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("video/*", "application/x-matroska", "application/octet-stream"))
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        @Suppress("DEPRECATION")
-        startActivityForResult(i, pickRequest)
+        launch(i, pickRequest)
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
@@ -376,19 +435,11 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             tellVideos()
             // refused for good: Android no longer shows the question, only its settings page can allow it
             if (results.isNotEmpty() && !seesVideos() && !shouldShowRequestPermissionRationale(videosPermission)) {
-                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+                launch(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
             }
         }
-        if (code == permRequest) {
-            // either way: without it, files still open (by handle, without the folder around them)
-            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "video/*"
-                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-            }
-            @Suppress("DEPRECATION")
-            startActivityForResult(i, pickRequest)
-        }
+        // either way: without it, files still open (by handle, without the folder around them)
+        if (code == permRequest) showPicker()
     }
 
     @Deprecated("Activity without AndroidX")
@@ -399,15 +450,28 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val uris = mutableListOf<Uri>()
         data.clipData?.let { c -> for (i in 0 until c.itemCount) uris += c.getItemAt(i).uri }
         if (uris.isEmpty()) data.data?.let { uris += it }
-        uris.mapNotNull { open(it) }.forEachIndexed { i, f ->
-            Native.cmd("loadfile", f, if (i == 0) "replace" else "append")
+        openAll(uris)
+    }
+
+    private fun openIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_VIEW) intent.data?.let { openAll(listOf(it)) }
+    }
+
+    /** Find out what mpv can open for these, in the background, and play them. */
+    private fun openAll(uris: List<Uri>) = files.execute {
+        val found = uris.mapNotNull { u -> open(u)?.let { it to if (it.startsWith("fdclose:")) nameOf(u) else "" } }
+        if (found.isNotEmpty()) Native.open(found.map { it.first }.toTypedArray(), found.map { it.second }.toTypedArray())
+        else if (uris.isNotEmpty()) main.post {
+            android.widget.Toast.makeText(this, "That video couldn't be opened", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
-    private fun filesOf(intent: Intent?): Array<String> {
-        if (intent?.action != Intent.ACTION_VIEW) return emptyArray()
-        return listOfNotNull(intent.data?.let { open(it) }).toTypedArray()
-    }
+    /** The file name its app gives for a video that only comes as a handle. */
+    private fun nameOf(uri: Uri): String = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    } catch (_: Exception) { null } ?: "Video"
 
     /** What mpv opens for this URI: the file's path when it is readable, otherwise a handle. */
     private fun open(uri: Uri): String? {

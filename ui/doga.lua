@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 -- Dōga chrome: transport bar, seek bar, track menu, playlist, OSD, info, start screen.
 -- Drawn into mpv's own OSD layer so it composites in the same present as the video.
 
@@ -12,6 +15,7 @@ local OPT = {
   mono = mp.get_opt('doga-monofont') or 'Consolas',
   hasfile = mp.get_opt('doga-hasfile') == 'yes',
   version = mp.get_opt('doga-version') or '',
+  settings = mp.get_opt('doga-settings') == 'yes', -- started with --settings: open that page
   portable = mp.get_opt('doga-portable') == 'yes', -- running from an unzipped folder (no installer)
   android = mp.get_opt('doga-platform') == 'android',
   scale = tonumber(mp.get_opt('doga-scale') or ''), -- Android: the screen's density (mpv can't see it there)
@@ -66,7 +70,8 @@ do
 end
 
 local function parse_file(p)
-  local f = io.open(p, 'rb'); if not f then return nil, false end
+  local f, _, code = io.open(p, 'rb')
+  if not f then return nil, code ~= 2 end -- 2: there is none. Anything else (a backup program holds it) is not "deleted"
   local s = f:read('*a'); f:close()
   return (utils.parse_json(s)), true
 end
@@ -87,9 +92,10 @@ local function write_json(p, t)
   local s = utils.format_json(t); if not s then return end
   local f = io.open(p .. '.tmp', 'wb'); if not f then return end
   local ok = f:write(s)
-  f:close()
+  ok = f:close() and ok -- a full disk only shows here
   if not ok then os.remove(p .. '.tmp'); return end
-  os.remove(p .. '.bak'); os.rename(p, p .. '.bak'); os.rename(p .. '.tmp', p)
+  os.remove(p .. '.bak'); os.rename(p, p .. '.bak')
+  return os.rename(p .. '.tmp', p)
 end
 -- Everything the Settings page edits. Defaults are what Dōga does out of the box.
 local cfg = {
@@ -469,7 +475,7 @@ do
     if memo_n > 4000 then TITLES, TOKENS, memo_n = {}, {}, 0 end
   end
   local function clean_title_of(name)
-    local s = basename(name):gsub('%.%w%w?%w?%w?%w?$', '')
+    local s = basename(name):sub(-512):gsub('%.%w%w?%w?%w?%w?$', '') -- (the patterns below crawl on endless names)
     s = s:gsub('%b[]', ' '):gsub('%b()', ' '):gsub('%b{}', ' '):gsub('【.-】', ' ')
     s = s:gsub('_', ' '):gsub('(%d)%.(%d%d?)%f[^%w]', '%1\1%2'):gsub('%.', ' '):gsub('\1', '.')
     local words = {}
@@ -650,7 +656,7 @@ function st.sheet_top()
 end
 local function panel_w()
   if not st.panel or st.sheet_top() then return 0 end
-  return r(PANEL_W * st.s)
+  return r(math.min(PANEL_W * st.s, st.w * 0.5))
 end
 local function apply_margin()
   -- opening the panel brings the playing entry to the middle of the list
@@ -742,6 +748,10 @@ end
 local THUMB_ID = 7
 local thumbs = { path = nil, map = {}, requested = nil, shown = nil }
 
+-- Android: a video another app only lends as a handle ("fdclose://57"). Opening it a second time
+-- would close it under the player, and the number says nothing about which video it is.
+function st.handle(path) return path and path:match('^fd') ~= nil end
+
 local function thumb_step() return math.max(1, st.dur / 300) end
 
 local function thumb_geometry()
@@ -761,7 +771,7 @@ end
 local function thumb_sync()
   local want = st.thumb_want
   st.thumb_want = nil
-  if not want or not st.path then
+  if not want or not st.path or st.handle(st.path) then
     if thumbs.shown then mp.command_native({ 'overlay-remove', THUMB_ID }); thumbs.shown = nil end
     return
   end
@@ -805,6 +815,14 @@ mp.register_script_message('doga-thumb-ready', function(path, key, addr, w, h)
   render()
 end)
 
+-- the host made room: that picture's memory is about to go
+mp.register_script_message('doga-thumb-gone', function(path, key)
+  if path ~= thumbs.path then return end
+  key = tonumber(key)
+  thumbs.map[key] = nil
+  if thumbs.requested == key then thumbs.requested = nil end
+end)
+
 local function chapter_at(t)
   local name
   for _, c in ipairs(st.chapters) do if t >= c.time then name = c.title end end
@@ -820,7 +838,7 @@ local function draw_bar(vw)
   -- seek bar
   local sx, sw, sy = 16 * s, vw - 32 * s, by + 8 * s
   local dragging = st.drag and st.drag.id == 'seek'
-  local active = dragging or within(sx - 8 * s, sy, sw + 16 * s, 24 * s)
+  local active = dragging or (not st.settings and not st.cm and within(sx - 8 * s, sy, sw + 16 * s, 24 * s))
   local th = (active and 8 or 4) * s
   local ty = sy + 12 * s - th / 2
   fill(rect(sx, ty, sw, th), T.line)
@@ -968,6 +986,13 @@ local function draw_menu(vw)
     heights[ci] = hsum
   end
   local ph = pad + 22 * s + math.max(heights[1], heights[2] or 0, 36 * s) + pad
+  -- more tracks than fit: the right-click menu's list, which scrolls
+  if ph > st.vh - 16 * s then
+    local kind = st.menu
+    st.menu = nil
+    st.tracks_cm(kind)
+    return
+  end
   local pw = pad * 2 + colw * #cols + gap * (#cols - 1)
   local px = math.max(8 * s, vw - 16 * s - pw)
   local py = math.max(8 * s, st.vh - st.bar_h() * s - 8 * s - ph) -- too tall: it may cover the bar
@@ -1365,7 +1390,7 @@ local function draw_idle(vw)
   fill(rect(0, 0, vw, h), T.surface0)
   zone('idle', 0, 0, vw, h)
   -- launched with a file: stay a quiet frame until it arrives (no start-screen flash)
-  if OPT.hasfile and mp.get_time() - SCRIPT_T0 < 2 and not st.demo_idle then return end
+  if OPT.hasfile and not st.error and mp.get_time() - SCRIPT_T0 < 2 and not st.demo_idle then return end
   if not intro.idle_t0 then intro.idle_t0 = mp.get_time(); animate(K.INTRO_LEN + 0.1) end
   local t = mp.get_time() - intro.idle_t0
   local ctx = K.new({ out = out, s = s, T = T, theme = TH, ui = OPT.ui, mono = OPT.mono })
@@ -1700,6 +1725,11 @@ local function cm_main()
   return items
 end
 
+function st.tracks_cm(kind)
+  local build = kind == 'chip-sub' and cm_subs or cm_audio
+  st.cm = { x = st.mx, y = st.my, items = build(), build = build }
+end
+
 local function cm_height(items)
   local h = CM_PAD * 2
   for _, it in ipairs(items) do h = h + (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) end
@@ -2007,7 +2037,7 @@ local function captured(k)
     if h.id ~= id and key_of(h) == k then cfg.keys[h.id] = ''; moved = h.label end
   end
   for _, h in ipairs(HOTKEYS) do
-    if h.id == id then cfg.keys[id] = (k == h.key) and nil or k end
+    if h.id == id then cfg.keys[id] = k ~= h.key and k or nil end
   end
   apply_keys()
   save_settings()
@@ -2090,6 +2120,7 @@ local function wrap(text, maxw, px, n)
   return lines
 end
 
+st.slim = setmetatable({}, { __mode = 'k' }) -- On/Off switches: they leave the description more room
 local function row(label, desc, control, h, ctrl_w)
   local nw = st.set_narrow
   if nw then
@@ -2109,14 +2140,16 @@ local function row(label, desc, control, h, ctrl_w)
   return { h = (h or 64) , draw = function(x, y, w, clip)
     local s = st.s
     txt(x, y + (desc and 22 or 32) * s, label, { size = 14, weight = 500, extra = clip })
-    local dw = control and (w - (ctrl_w or 200) * s - 24 * s) or w
+    local dw = control and (w - (ctrl_w or st.slim[control] and 100 or 200) * s - 24 * s) or w
     if desc then txt(x, y + 44 * s, fit(desc, dw, 12 * s), { size = 12, color = T.muted, extra = clip }) end
     if control then control(x + w, y + 16 * s, clip) end
     fill(rect(x, y + (h or 64) * s - 1 * s, w, 1 * s), T.line, 0, clip)
   end }
 end
 local function onoff(key)
-  return function(rx, y, clip) seg(clip, key, rx, y, ONOFF, cfg[key]) end
+  local f = function(rx, y, clip) seg(clip, key, rx, y, ONOFF, cfg[key]) end
+  st.slim[f] = true
+  return f
 end
 
 local function lang_line(kind)
@@ -2281,8 +2314,9 @@ local function section_rows(name)
         sbutton(clip, 'set-open-data', rx, y, 'Open folder')
       end, 64, 150)
     end
-    rows[#rows + 1] = row('Source & licenses', 'MIT · bundles libmpv (GPL-2.0+) and OFL fonts', function(rx, y, clip)
-      local w1 = sbutton(clip, 'set-open-url', rx, y, 'Licenses', { url = 'https://github.com/invictus-1/Doga/blob/main/THIRD_PARTY.md' })
+    rows[#rows + 1] = row('Free, made by invictus-1', "If you paid someone for it, the money didn't go to the people who made it", nil)
+    rows[#rows + 1] = row('Source & licenses', 'GPLv3 + terms, no warranty · uses libmpv', function(rx, y, clip)
+      local w1 = sbutton(clip, 'set-open-url', rx, y, 'Licenses', { url = 'https://github.com/invictus-1/Doga#licence' })
       sbutton(clip, 'set-open-url', rx - w1 - 8 * s, y, 'GitHub', { url = 'https://github.com/invictus-1/Doga' })
     end, 64, 220)
   end
@@ -2297,7 +2331,7 @@ local function draw_settings()
   -- narrow (a phone held upright): the sections become two rows of tabs above the content
   local narrow = W < 600 * s
   local pw = narrow and W - 24 * s or math.min(W - 48 * s, 920 * s)
-  local ph = math.min(H - 48 * s, (narrow and 760 or 640) * s)
+  local ph = math.min(H - (H < 480 * s and 8 or 48) * s, (narrow and 760 or 640) * s)
   local px, py = r((W - pw) / 2), r((H - ph) / 2)
   fill(rect(px, py + 10 * s, pw, ph), '000000', 0x60, '\\blur16')
   fill(cut(px, py, pw, ph, 10 * s), T.surface1)
@@ -2438,6 +2472,7 @@ render = function()
     was_visible = controls_visible(now)
     st.L.draw() -- covers everything
   elseif st.idle or st.demo_idle then
+    was_visible = controls_visible(now)
     draw_idle(vw)
   else
     local vis = controls_visible(now)
@@ -2512,6 +2547,43 @@ local function remember()
   write_json(recent_path, recent)
 end
 
+-- mpv keeps the place in a video (and its tracks) only on quit, and forgets the old one as soon as
+-- it resumes. So it is also saved while playing and whenever a video is left for another. One that
+-- is over starts from the beginning next time.
+function st.keep_place()
+  local path = mp.get_property('path')
+  if not cfg.resume or not path or st.handle(path) then return end
+  local p, d = mp.get_property_number('time-pos'), mp.get_property_number('duration')
+  if not (p and d and d > 0) then return end
+  local over = st.finished or mp.get_property_bool('eof-reached') or d - p < math.min(60, d * 0.02)
+  mp.command(over and 'delete-watch-later-config' or 'write-watch-later-config')
+end
+mp.add_hook('on_unload', 50, function() st.keep_place() end)
+-- A file that is really a list may only lead to files on this PC or the home network: opening a
+-- \\server elsewhere would send it the Windows sign-in. (Web addresses are off in the engine.)
+function st.leads_away(path, list)
+  if not list or list == '' or list:find('^[/\\][/\\]') then return false end
+  if path:find('^%a[%w+.-]+://') then
+    return not (path:find('^file:///%a:[/\\]') or (path:find('^archive://') and not path:find('[/\\][/\\]', 11)))
+  end
+  if path:find('^[/\\]%?%?[/\\]') then return true end
+  local host = path:match('^[/\\][/\\]([^/\\]*)')
+  if not host then return false end
+  host = host:lower()
+  local a, b = host:match('^(%d+)%.(%d+)%.%d+%.%d+$')
+  a, b = tonumber(a), tonumber(b)
+  if a then return not (a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)) end
+  if host:find('%.local$') or host:find('%.lan$') or host:find('%.home$') then return host:find('[^%w.-]') ~= nil end
+  return not host:find('^%a[%w_-]*$')
+end
+mp.add_hook('on_load', 40, function()
+  st.blocked = st.leads_away(mp.get_property('path') or '', mp.get_property('playlist-path'))
+  if st.blocked then mp.set_property('stream-open-filename', 'not-allowed://') end
+end)
+mp.add_hook('on_load', 50, function()
+  if st.handle(mp.get_property('path')) then mp.set_property('file-local-options/resume-playback', 'no') end
+end)
+
 -- Clear: the start screen's list is emptied. The entries stay, flagged, because they also hold
 -- the watched marks of the playlist; a file opened again is listed again. Every clear flags the
 -- whole list and new entries go in front, so "anything to clear" is just the first entry.
@@ -2523,7 +2595,8 @@ function st.clear_recent()
 end
 -- The next file starts on its own tracks (lavfi-complex was file-local). Not cleared at
 -- end-file: quitting saves once more after it, and that save must still see the mix.
-mp.register_event('start-file', function() st.mix = nil end)
+-- (last_good goes too, or a file that fails to open would save the one before it without its mix)
+mp.register_event('start-file', function() st.mix, st.last_good, st.finished = nil, nil, nil end)
 mp.register_event('file-loaded', function()
   st.hide_path, st.cw_hide_path = nil, nil
   st.tell_playing()
@@ -2631,7 +2704,11 @@ do
       local b = CW.backups()
       table.insert(b, 1, { t = os.time(), items = copy })
       while #b > KEEP do table.remove(b) end
-      write_json(backups_path, b)
+      if not write_json(backups_path, b) then
+        table.remove(b, 1)
+        osd('list', 'Continue watching', 'not cleared', 'the copy could not be saved')
+        return
+      end
     end
     for _, e in ipairs(items) do e.cw_hide = true end
     st.cw_hide_path = st.last_good and st.last_good.path -- the file open (or just closed) stays out too
@@ -2667,7 +2744,7 @@ do
       end
     end
     local k = #list
-    while #list > 200 and k > 0 do
+    while #list > 1000 and k > 0 do -- as many as remember() keeps
       if not fresh[list[k]] then table.remove(list, k) end
       k = k - 1
     end
@@ -3375,7 +3452,11 @@ end
     host('doga-preview-next', n)
   end)
   -- Android: the app left the screen
-  mp.register_script_message('doga-away', function() L.held = nil; if L.on then render() end end)
+  mp.register_script_message('doga-away', function()
+    L.held = nil
+    if L.on then render() end
+    st.save_all() -- Android may end the app any time now
+  end)
 
   ------------------------------------------------------------------ drawing
   -- how far a video got: is it playing now, watched, the part seen (nil if not started), a line of text
@@ -3485,7 +3566,7 @@ end
           if vy1 > vy0 then
             local cur, seen, part, meta, t = state(it.path)
             if it.dir then meta = meta .. ' · ' .. it.dir end -- no heading says where it is
-            local hov = not st.cm and within(x, vy0, w, vy1 - vy0)
+            local hov = not st.cm and st.inside and within(x, vy0, w, vy1 - vy0)
             if OPT.android then hov = L.held == it.path end
             if hov or cur then
               local b = 2 * s
@@ -3806,6 +3887,9 @@ local ACTIONS = {
     if nxt then
       mp.commandv('seek', nxt.time, 'absolute')
     elseif (mp.get_property_number('playlist-pos') or 0) + 1 < (mp.get_property_number('playlist-count') or 0) then
+      -- the ending was all that was left: this one counts as watched
+      st.finished = true
+      if st.last_good then st.last_good.pos = st.last_good.dur end
       mp.commandv('playlist-next')
     else
       mp.commandv('seek', math.max(0, st.dur - 0.5), 'absolute')
@@ -4044,6 +4128,7 @@ end)
 mp.add_key_binding(nil, 'settings', function()
   if st.settings then close_settings() else open_settings() end
 end)
+mp.register_script_message('doga-settings', function() if not st.settings then open_settings() end end)
 mp.add_key_binding(nil, 'audio-delay-minus', function() nudge_audio(-0.05) end, { repeatable = true })
 mp.add_key_binding(nil, 'audio-delay-plus', function() nudge_audio(0.05) end, { repeatable = true })
 mp.add_key_binding(nil, 'start-over', function()
@@ -4118,14 +4203,13 @@ mp.add_key_binding(nil, 'escape', function()
   render()
 end)
 -- Android's Back: close what is open, the playlist panel last; then the video, back to the start
--- screen to pick another (its position saved, as on quit); on the start screen, leave the app.
+-- screen to pick another; on the start screen, leave the app.
 mp.register_script_message('doga-back', function()
   if st.settings or st.cm or st.L.on or st.menu or st.drag or st.info then
     mp.command('script-binding doga/escape')
   elseif st.panel then
     st.panel = false; apply_margin(); save_settings(); render()
   elseif not st.idle then
-    if cfg.resume then mp.command('write-watch-later-config') end
     local here = st.L.back_here()
     mp.command('stop')
     if here then st.L.open() end -- picked in the Library or Directories: back there
@@ -4187,7 +4271,7 @@ end)
 obs('pause', 'bool', function(v) st.paused = v; st.tell_playing() end)
 obs('time-pos', 'number', function(v)
   st.pos = v or 0
-  if v and st.path then st.last_good = { path = st.path, pos = v, dur = st.dur } end
+  if v and st.path and not st.handle(st.path) then st.last_good = { path = st.path, pos = v, dur = st.dur } end
 end)
 obs('duration', 'number', function(v) st.dur = v or 0 end)
 obs('demuxer-cache-time', 'number', function(v) st.cache = v or 0 end)
@@ -4211,7 +4295,7 @@ mp.observe_property('window-maximized', 'bool', function(_, v)
     end
   end)
 end)
-obs('media-title', 'string', function(v) st.title = v or '' end)
+obs('media-title', 'string', function(v) st.title = (v or ''):sub(1, 1024) end)
 obs('path', 'string', function(v) st.path = v end)
 obs('track-list', 'native', function(v) st.tracks = v or {} end)
 obs('chapter-list', 'native', function(v) st.chapters = v or {} end)
@@ -4221,8 +4305,9 @@ obs('chapter', 'number', function(v) st.chapter = v end)
 -- on the playlist → inserted at that row; subtitle files → added to the current video;
 -- anywhere else → they replace what's playing (and the series fills in as usual).
 local SUB_EXT = { srt = true, ass = true, ssa = true, vtt = true, sub = true, sup = true, idx = true }
-mp.register_script_message('doga-drop', function(x, y, ...)
-  local files = { ... }
+mp.register_script_message('doga-drop', function(x, y, list)
+  local files = {}
+  for f in (list or ''):gmatch('[^\n]+') do files[#files + 1] = f end
   x, y = tonumber(x) or 0, tonumber(y) or 0
   skip_intro()
   local subs, media = {}, {}
@@ -4237,7 +4322,7 @@ mp.register_script_message('doga-drop', function(x, y, ...)
     end
     return
   end
-  if st.panel and st.tab ~= 'continue' and x >= st.w - panel_w() and y >= st.panel_y and #st.playlist > 0 then
+  if st.panel and not st.L.on and not st.settings and st.tab ~= 'continue' and x >= st.w - panel_w() and y >= st.panel_y and #st.playlist > 0 then
     st.mx, st.my = x, y
     local slot = row_slot()
     for i, f in ipairs(media) do mp.commandv('loadfile', f, 'insert-at', tostring(slot - 2 + i)) end
@@ -4305,7 +4390,7 @@ mp.register_event('end-file', function(e)
   for _, it in ipairs(st.playlist) do
     if it.id == e.playlist_entry_id then name = basename(it.filename) end
   end
-  st.error = { file = name or 'this file', msg = friendly_error(e.file_error) }
+  st.error = { file = name or 'this file', msg = st.blocked and 'It leads to another computer or website. Dōga only plays files.' or friendly_error(e.file_error) }
   msg.info('could not play', st.error.file, '-', e.file_error or '', '->', st.error.msg)
   osd('info', 'Couldn’t play', st.error.file, nil, { off = true })
   render()
@@ -4367,9 +4452,10 @@ mp.register_event('shutdown', function()
   remember(); save_settings()
   mp.commandv('script-message-to', 'main', 'doga-bye')
 end)
-mp.add_periodic_timer(15, function() if not st.idle and not st.paused then remember() end end)
+mp.add_periodic_timer(15, function() if not st.idle and not st.paused then remember(); st.keep_place() end end)
 -- Android: the installer is about to replace the app (no quit on the way): save now
-mp.register_script_message('doga-save', function() remember(); save_settings() end)
+function st.save_all() if not st.idle then st.keep_place() end; remember(); save_settings() end
+mp.register_script_message('doga-save', function() st.save_all() end)
 
 ---------------------------------------------------------------------------
 -- Startup
@@ -4391,6 +4477,8 @@ do
   apply_cfg()
   apply_keys()
   recent = read_json(recent_path) or {}
+  for i = #recent, 1, -1 do if st.handle(recent[i].path) then table.remove(recent, i) end end
   refresh_continue()
   if mp.get_property('path') and mp.get_property_native('duration') then boot_intro() end
+  if OPT.settings then open_settings() end
 end

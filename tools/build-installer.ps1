@@ -7,9 +7,14 @@ Push-Location $Root
 try {
   # Keep build-machine paths (and so the Windows user name) out of the binary.
   # Computed here at build time, so nothing personal is written into this script.
-  $env:RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~ --remap-path-prefix=$Root=."
+  # crt-static builds in the C runtime, which a fresh Windows does not have.
+  # The encoded form, because the folder's path may contain spaces.
+  $env:CARGO_ENCODED_RUSTFLAGS = "--remap-path-prefix=$env:USERPROFILE=~", "--remap-path-prefix=$Root=.", '-Ctarget-feature=+crt-static' -join [char]0x1f
   cargo build --release
   if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
+  $text = [Text.Encoding]::Latin1.GetString([IO.File]::ReadAllBytes("$Root\target\release\doga.exe"))
+  if ($text -match '(?i)vcruntime140|api-ms-win-crt') { throw "doga.exe needs the Visual C++ runtime" }
+  if ($text.Contains($env:USERPROFILE)) { throw "doga.exe contains $env:USERPROFILE" }
   $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
   New-Item -ItemType Directory -Force dist | Out-Null
   $out = "dist\Doga-Setup-$version.exe"
@@ -38,6 +43,7 @@ try {
     & $add (Join-Path $Root 'target\release\doga.exe') 'doga.exe'
     & $add (Join-Path $Root 'vendor\mpv\libmpv-2.dll') 'libmpv-2.dll'
     & $add (Join-Path $Root 'LICENSE') 'LICENSE.txt'
+    & $add (Join-Path $Root 'ADDITIONAL-TERMS.md') 'ADDITIONAL-TERMS.md'
     & $add (Join-Path $Root 'THIRD_PARTY.md') 'THIRD_PARTY.md'
     $ui = Join-Path $Root 'ui'
     Get-ChildItem -LiteralPath $ui -Recurse -File | Sort-Object FullName | ForEach-Object {
@@ -55,4 +61,4 @@ try {
   } finally { $z.Dispose() }
   "$(Split-Path $zip -Leaf)  {0:N1} MB" -f ((Get-Item -LiteralPath $zip).Length / 1MB)
   "sha256 " + (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLower()
-} finally { Pop-Location }
+} finally { $env:CARGO_ENCODED_RUSTFLAGS = $null; Pop-Location }

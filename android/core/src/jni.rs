@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The JNI entry points of `io.github.invictus1.doga.Native`, written against the raw
 //! function table (slot numbers from the NDK's jni.h) instead of a binding crate.
 
@@ -96,7 +99,7 @@ unsafe fn give_ffmpeg_the_vm(env: Env, ctx: Obj) {
     }
 }
 
-/// `start(ctx, uiDir, dataDir, scale, files[]): String?` (null when started, else the error)
+/// `start(ctx, uiDir, dataDir, scale, hasFile): String?` (null when started, else the error)
 #[no_mangle]
 pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     env: Env,
@@ -105,7 +108,7 @@ pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     ui: Obj,
     data: Obj,
     scale: f32,
-    files: Obj,
+    has_file: u8,
 ) -> Obj {
     // number formatting in mpv and libass expects the C locale
     extern "C" {
@@ -113,8 +116,8 @@ pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     }
     setlocale(1 /* LC_NUMERIC on bionic */, c"C".as_ptr());
     give_ffmpeg_the_vm(env, ctx);
-    let (ui, data, files) = (string(env, ui), string(env, data), string_array(env, files));
-    match crate::start(Path::new(&ui), Path::new(&data), scale, files) {
+    let (ui, data) = (string(env, ui), string(env, data));
+    match crate::start(Path::new(&ui), Path::new(&data), scale, has_file != 0) {
         Ok(()) => std::ptr::null_mut(),
         Err(e) => {
             log(&format!("start failed: {e}"));
@@ -137,8 +140,19 @@ pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_attach(env: Env, _
     app.mpv.set_prop("force-window", "yes");
     app.mpv.set_prop("vo", "gpu-next");
     let files = std::mem::take(&mut *app.pending.lock().unwrap());
-    for (i, f) in files.iter().enumerate() {
-        let _ = app.mpv.command(&["loadfile", f, if i == 0 { "replace" } else { "append" }]);
+    crate::play(&app.mpv, &files);
+}
+
+/// `open(files[], titles[])`: play these, now or once there is a Surface.
+#[no_mangle]
+pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_open(env: Env, _cls: Obj, files: Obj, titles: Obj) {
+    let Some(app) = APP.get() else { return };
+    let files: Vec<_> = string_array(env, files).into_iter().zip(string_array(env, titles)).collect();
+    let surface = app.surface.lock().unwrap();
+    if *surface == 0 {
+        *app.pending.lock().unwrap() = files;
+    } else {
+        crate::play(&app.mpv, &files);
     }
 }
 

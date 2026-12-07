@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 package io.github.invictus1.doga
 
 import android.content.Context
@@ -16,8 +19,10 @@ object Native {
         }
     }
 
-    /** Starts the engine; null when it is running, otherwise why it could not start. */
-    @JvmStatic external fun start(ctx: Context, ui: String, data: String, scale: Float, files: Array<String>): String?
+    /** Starts the engine; null when it is running, otherwise why it could not start. `hasFile`: a video follows. */
+    @JvmStatic external fun start(ctx: Context, ui: String, data: String, scale: Float, hasFile: Boolean): String?
+    /** Plays these, now or once there is a Surface. `titles`: the name to show, "" for the file's own. */
+    @JvmStatic external fun open(files: Array<String>, titles: Array<String>)
     @JvmStatic external fun attach(surface: Surface)
     @JvmStatic external fun resize(w: Int, h: Int)
     @JvmStatic external fun detach()

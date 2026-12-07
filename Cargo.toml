@@ -1,9 +1,10 @@
 [package]
 name = "doga"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Dōga — a video player that plays the file exactly as it was made."
 publish = false
+license = "GPL-3.0-only"
 
 # No dependencies on purpose: the host only loads libmpv, scans folders and opens a file dialog.
 [dependencies]

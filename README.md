@@ -89,7 +89,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 ## Little things that just work
 
 - **Same monitor:** Dōga opens on the screen it was last on. Fullscreen covers the screen the window is on, so drag it to another monitor and it goes fullscreen there.
-- **Resume:** files pick up where you stopped, with a short "Resumed at 12:34 · Start over" chip. Home goes back to the start.
+- **Resume:** files pick up where you stopped, with a short "Resumed at 12:34 · Start over" chip, also after switching to another video or a crash. One you finished starts from the beginning. Home goes back to the start.
 - **Continue:** the start screen's first row is the file you stopped in, or, when you finished it, the next episode you haven't watched. One click and you're back in.
 - **A clean start screen when you want one:** "Clear" beside the list empties Continue and Recent, and Settings › General › Recent files turns the list off for good (it is on by default). Clear only shows while there is something to clear. Watched marks and resume positions are kept either way.
 - **Same tracks for a whole series:** pick the dub, or the "Signs & Songs" subtitles, or subtitles off, in one episode and the rest of the series opens the same way. The pick is matched by language and track name, so it still lands on the right track when an episode orders its tracks differently. It only ever applies to that series. Settings › Playback turns it off.
@@ -108,7 +108,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 
 ## Install
 
-Run `dist\Doga-Setup.exe`. It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. You can add:
+Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Doga/releases/latest). It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. You can add:
 - a Start menu shortcut (always) and a desktop shortcut,
 - "Open with" registration for video files (Windows then asks you to confirm Dōga in Default apps),
 - an entry in Settings › Apps. Uninstalling there removes exactly what setup created and keeps your settings in `%APPDATA%\Doga`.
@@ -154,6 +154,8 @@ To switch the check off, go to Settings › About › Updates › Never. "Check 
 
 Nothing waits on either.
 
+`doga.exe --settings` opens the Settings page.
+
 ## Build and run
 
 ```bash
@@ -173,3 +175,9 @@ Settings, resume positions, recent files, the tracks picked per series (`series.
 ## Series detection
 
 When you open one file, Dōga lists the other videos in its folder that are the same series: same name, with only the episode number or letter changing. `Anime 1`, `Anime 2`, `Anime 3` join; `Car 5` doesn't. Bracket tags like `[SubsPlease]`, `(1080p)` and `[A1B2C3D4]` are ignored, and when a name has several numbers, the one that changes across the folder is the episode. Tests are in `src/series.rs` (`cargo test`).
+
+## Licence
+
+Dōga is free software under the [GPLv3](LICENSE) with [additional terms](ADDITIONAL-TERMS.md). Use it, change it and share it. If you share it, include the source code, keep the credits, and don't pass it off as your own. What it includes from others is in [THIRD_PARTY.md](THIRD_PARTY.md).
+
+**Dōga is free, and this page is its only home.** If you paid someone for it, the money didn't go to the people who made it.

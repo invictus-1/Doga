@@ -1,3 +1,6 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 -- Dōga drawing kit: themes, ASS primitives, icons and the intro composition.
 -- Used by installer.lua for everything, and by doga.lua for the themes and the startup animation.
 -- A context collects ASS events into ctx.out; the caller owns the overlay.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! The few Win32 calls the host needs, declared by hand so the project has no dependencies.
 
 use std::ffi::{c_void, OsStr, OsString};
@@ -11,6 +14,7 @@ type Hwnd = *mut c_void;
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> Hmodule;
     fn GetProcAddress(m: Hmodule, name: *const u8) -> *mut c_void;
+    fn SetDefaultDllDirectories(flags: u32) -> i32;
 }
 
 #[link(name = "user32")]
@@ -64,6 +68,13 @@ pub fn wide(s: &OsStr) -> Vec<u16> {
     s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
+/// From here on a library loaded by name only comes from System32. The setup runs from the
+/// Downloads folder, where a planted DLL would otherwise be picked up first.
+pub fn system_libraries_only() {
+    const SYSTEM32: u32 = 0x800;
+    unsafe { SetDefaultDllDirectories(SYSTEM32) };
+}
+
 pub fn load_library(path: &Path) -> Option<Hmodule> {
     let w = wide(path.as_os_str());
     let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
@@ -91,7 +102,7 @@ pub fn open_files(owner: isize, initial_dir: Option<&Path>) -> Vec<PathBuf> {
     let exts = crate::series::VIDEO_EXTS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
     let filter_s = format!("Video files\0{exts}\0All files\0*.*\0\0");
     let filter: Vec<u16> = filter_s.encode_utf16().collect();
-    let mut buf = vec![0u16; 64 * 1024];
+    let mut buf = vec![0u16; 1 << 20]; // too small and a big selection opens nothing
     let dir = initial_dir.map(|d| wide(d.as_os_str()));
     let title = wide(OsStr::new("Open video"));
     let mut ofn = OpenFileNameW {

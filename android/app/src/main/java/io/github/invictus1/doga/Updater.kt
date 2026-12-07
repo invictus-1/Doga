@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 package io.github.invictus1.doga
 
 import android.app.Activity
@@ -11,6 +14,7 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.os.Build
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -27,11 +31,27 @@ import java.net.URL
  * ("updates": false in settings.json) turns the daily check off; "Check now" still works.
  */
 class Updater(private val activity: Activity, private val data: File) {
-    private val feed = "https://api.github.com/repos/invictus-1/Doga/releases/latest"
+    private val feed = "https://api.github.com/repos/invictus-1/Doga/releases?per_page=10"
     private val downloads = "https://github.com/invictus-1/Doga/releases/download/"
     private val debug = activity.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     private val state = File(data, "update.json")
-    private val action = "${activity.packageName}.UPDATE_STATUS"
+    // the random part keeps other apps from sending it: before Android 13 any app could, and Dōga
+    // opens the screen that comes with it
+    private val action = "${activity.packageName}.UPDATE_STATUS.${java.util.UUID.randomUUID()}"
+    private var resumed = false
+    private var confirm: Intent? = null
+
+    /** Android only lets an app on screen open the installer's question, so it waits for that. */
+    fun resumed(yes: Boolean) {
+        resumed = yes
+        if (yes) confirm?.let { confirm = null; ask(it) }
+    }
+
+    private fun ask(i: Intent) = try { activity.startActivity(i) } catch (e: Exception) {
+        busy = false
+        notify("error", e.message ?: "not installed")
+    }
+
     @Volatile private var busy = false
 
     // Debug builds only: `am start ... --es doga-update-feed http://127.0.0.1:8765/latest.json`
@@ -53,7 +73,7 @@ class Updater(private val activity: Activity, private val data: File) {
             val saved = saved()
             val known = saved.optString("latest")
             if (newer(known, current) && saved.optString("apk").isNotEmpty()) notify("available", known)
-            if (System.currentTimeMillis() / 1000 - saved.optLong("checked") < 24 * 3600 && testFeed == null) return@thread
+            if (kotlin.math.abs(System.currentTimeMillis() / 1000 - saved.optLong("checked")) < 24 * 3600 && testFeed == null) return@thread
             check(quiet = true)
         }
     }
@@ -63,17 +83,26 @@ class Updater(private val activity: Activity, private val data: File) {
 
     private fun check(quiet: Boolean) {
         try {
-            val release = JSONObject(get(testFeed ?: feed).decodeToString())
-            val version = release.getString("tag_name").removePrefix("v")
-            val assets = release.optJSONArray("assets")
+            val text = get(testFeed ?: feed).decodeToString().trim()
+            val list = if (text.startsWith("[")) JSONArray(text) else JSONArray().put(JSONObject(text))
+            // the newest release with an APK: one without is for Windows only
+            var version = ""
             var apk = ""
-            for (i in 0 until (assets?.length() ?: 0)) {
-                val a = assets!!.getJSONObject(i)
-                val name = a.optString("name")
-                val url = a.optString("browser_download_url")
-                if (name.startsWith("Doga") && name.endsWith(".apk") && allowed(url)) apk = url
+            for (n in 0 until list.length()) {
+                val release = list.getJSONObject(n)
+                if (release.optBoolean("draft") || release.optBoolean("prerelease")) continue
+                val tag = release.getString("tag_name").removePrefix("v")
+                val assets = release.optJSONArray("assets")
+                for (i in 0 until (assets?.length() ?: 0)) {
+                    val a = assets!!.getJSONObject(i)
+                    val name = a.optString("name")
+                    val url = a.optString("browser_download_url")
+                    if (name.startsWith("Doga") && name.endsWith(".apk") && allowed(url) && newer(tag, version.ifEmpty { "0" })) {
+                        version = tag
+                        apk = url
+                    }
+                }
             }
-            // a release without an APK is a Windows-only one: nothing for this phone
             val save = JSONObject().put("checked", System.currentTimeMillis() / 1000).put("latest", version).put("apk", apk)
             data.mkdirs()
             state.writeText(save.toString())
@@ -95,18 +124,21 @@ class Updater(private val activity: Activity, private val data: File) {
         if (url.isEmpty() || !allowed(url)) { notify("error", "no update to install"); return }
         busy = true
         thread {
+            val apk = File(activity.cacheDir, "Doga.apk")
             try {
-                val apk = File(activity.cacheDir, "Doga-$version.apk")
                 download(url, apk) { pct -> notify("downloading", version, pct.toString()) }
                 notify("verifying", version)
                 verify(apk, version)
                 // the installer replaces this process: what is playing is saved first
                 Native.cmd("script-message-to", "doga", "doga-save")
                 Thread.sleep(300)
-                activity.runOnUiThread { commit(apk) }
+                commit(apk)
             } catch (e: Exception) {
                 busy = false
                 notify("error", e.message ?: e.javaClass.simpleName)
+            } finally {
+                apk.delete() // Android's installer has its own copy
+                File(apk.path + ".part").delete()
             }
         }
     }
@@ -131,14 +163,20 @@ class Updater(private val activity: Activity, private val data: File) {
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(activity.packageName)
         val id = installer.createSession(params)
-        installer.openSession(id).use { s ->
-            s.openWrite("doga.apk", 0, apk.length()).use { out ->
-                apk.inputStream().use { it.copyTo(out) }
-                s.fsync(out)
+        try {
+            installer.openSession(id).use { s ->
+                s.openWrite("doga.apk", 0, apk.length()).use { out ->
+                    apk.inputStream().use { it.copyTo(out) }
+                    s.fsync(out)
+                }
+                val status = Intent(action).setPackage(activity.packageName)
+                val mutable = if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val pending = PendingIntent.getBroadcast(activity, id, status, PendingIntent.FLAG_UPDATE_CURRENT or mutable)
+                s.commit(pending.intentSender)
             }
-            val status = Intent(action).setPackage(activity.packageName)
-            val pending = PendingIntent.getBroadcast(activity, id, status, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
-            s.commit(pending.intentSender)
+        } catch (e: Exception) {
+            try { installer.abandonSession(id) } catch (_: Exception) {}
+            throw e
         }
     }
 
@@ -148,9 +186,9 @@ class Updater(private val activity: Activity, private val data: File) {
             when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                 PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                     @Suppress("DEPRECATION")
-                    val confirm = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                    val question = if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
                         else intent.getParcelableExtra(Intent.EXTRA_INTENT)
-                    if (confirm != null) activity.startActivity(confirm)
+                    if (question != null) { if (resumed) ask(question) else confirm = question }
                 }
                 PackageInstaller.STATUS_SUCCESS -> busy = false
                 else -> {

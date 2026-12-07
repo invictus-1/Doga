@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 // Dōga — a small native host around libmpv.
 // It owns startup, the engine settings that keep picture and sound untouched,
 // folder/series detection and the Open dialog. The on-screen chrome lives in ui/doga.lua.
@@ -100,16 +103,21 @@ fn main() {
         return;
     }
     if argv.get(1).map(String::as_str) == Some("--uninstall") {
+        win::system_libraries_only();
         setup::run_uninstaller(&argv);
         return;
     }
     // An installer is this same exe with a payload appended.
     if let Some(payload) = pack::Payload::open_self() {
+        win::system_libraries_only();
         setup::run_installer(payload);
         return;
     }
     run_player();
 }
+
+/// Opens the Settings page. Also what a second launch hands over in place of a file.
+const SETTINGS: &str = "--settings";
 
 fn run_player() {
     // Debug builds with DOGA_MSG_LEVEL set also print how long each startup step took.
@@ -154,6 +162,9 @@ fn run_player() {
         })
         .collect();
 
+    // `doga.exe --settings` (Seikatsu's link) opens the Settings page, here or in the open window.
+    let settings_page = args.first().map(String::as_str) == Some(SETTINGS);
+
     // One window: if Dōga is already open, hand it the files (or bring it forward) and leave.
     // (Debug UI test runs opt out so they never touch a Dōga you have open.)
     let dev_run = cfg!(debug_assertions) && std::env::var_os("DOGA_DEV_SCRIPT").is_some();
@@ -180,7 +191,7 @@ fn run_player() {
         }
     };
     step("engine library loaded");
-    configure(&mpv, &ui, &data, portable);
+    configure(&mpv, &ui, &data, portable, settings_page);
     step("options set");
     if let Err(e) = mpv.initialize() {
         win::message_box("Dōga", &format!("Could not start the playback engine:\n{e}"));
@@ -192,7 +203,7 @@ fn run_player() {
     let posters = posters::Posters::spawn(mpv.clone(), dll.clone());
     let preview = preview::spawn(mpv.clone(), dll.clone());
 
-    for (i, f) in args.iter().enumerate() {
+    for (i, f) in args.iter().enumerate().filter(|_| !settings_page) {
         let _ = mpv.command(&["loadfile", f, if i == 0 { "replace" } else { "append" }]);
     }
     // quiet daily update check (debug test runs only with DOGA_UPDATE_TEST set)
@@ -201,7 +212,7 @@ fn run_player() {
     }
     {
         let m = mpv.clone();
-        let had_args = !args.is_empty();
+        let had_args = !args.is_empty() && !settings_page;
         std::thread::spawn(move || ipc_loop(m, rx, had_args));
     }
 
@@ -285,32 +296,33 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
 
     // Selecting several files and pressing Enter with Dōga closed starts one launch per file:
     // this one has the first, the rest arrive here a moment later and must queue behind it.
-    let mut last_open = std::time::Instant::now();
-    if !had_args {
-        last_open -= std::time::Duration::from_secs(60);
-    }
+    let mut last_open = had_args.then(std::time::Instant::now);
     for ev in rx {
         match ev {
+            ipc::Event::Open(files) if files.first().map(String::as_str) == Some(SETTINGS) => {
+                let _ = m.command(&["script-message-to", "doga", "doga-settings"]);
+                if hwnd != 0 {
+                    ipc::raise(hwnd);
+                }
+            }
             ipc::Event::Open(files) => {
                 // several files opened together from Explorer arrive as separate launches
                 // a moment apart: queue them instead of each replacing the last
-                let together = last_open.elapsed().as_millis() < 800;
+                let together = last_open.is_some_and(|t| t.elapsed().as_millis() < 800);
                 for (i, f) in files.iter().enumerate() {
                     let mode = if i == 0 && !together { "replace" } else { "append" };
                     let _ = m.command(&["loadfile", f, mode]);
                 }
                 if !files.is_empty() {
-                    last_open = std::time::Instant::now();
+                    last_open = Some(std::time::Instant::now());
                 }
                 if hwnd != 0 {
                     ipc::raise(hwnd);
                 }
             }
             ipc::Event::Drop(x, y, files) => {
-                let mut args = vec!["script-message-to".to_string(), "doga".into(), "doga-drop".into(), x.to_string(), y.to_string()];
-                args.extend(files);
-                let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-                let _ = m.command(&refs);
+                // one argument for all of them: Lua can't take thousands
+                let _ = m.command(&["script-message-to", "doga", "doga-drop", &x.to_string(), &y.to_string(), &files.join("\n")]);
             }
         }
     }
@@ -323,7 +335,7 @@ fn find_up(start: &Path, rels: &[&str]) -> Option<PathBuf> {
 }
 
 
-fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool) {
+fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: bool) {
     let p = |x: &Path| x.to_string_lossy().replace('\\', "/");
     // which of the bundled fonts are there (one look at the folder)
     let fonts: Vec<String> = std::fs::read_dir(ui.join("fonts"))
@@ -378,7 +390,7 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool) {
         m.opt("screenshot-directory", &p(&dir));
     }
     m.opt("screenshot-format", "png");
-    m.opt("screenshot-template", "%{filename/no-ext} %wH.%wM.%wS");
+    m.opt("screenshot-template", "%{filename/no-ext} %wH.%wM.%wS.%wT%#02n");
     m.opt("screenshot-tag-colorspace", "yes");
     // Settings that must be in place before the first file loads.
     let resume = !settings.contains("\"resume\":false");
@@ -424,10 +436,12 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool) {
     m.opt("audio-channels", "auto-safe");
     m.opt("replaygain", "no");
 
-    // Speed: big caches both ways so scrubbing back never touches the disk.
+    // Speed: big caches both ways so scrubbing back never touches the disk. Each is at most a
+    // 32nd of the PC's memory: 512 MB from 16 GB up, 128 MB on a 4 GB laptop.
+    let cache = format!("{}MiB", (sys::memory_mb() / 32).clamp(64, 512));
     m.opt("cache", "yes");
-    m.opt("demuxer-max-bytes", "512MiB");
-    m.opt("demuxer-max-back-bytes", "512MiB");
+    m.opt("demuxer-max-bytes", &cache);
+    m.opt("demuxer-max-back-bytes", &cache);
     m.opt("demuxer-readahead-secs", "30");
 
     // Subtitles: styled subs as authored; plain-text subs in the Dōga default.
@@ -466,16 +480,17 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool) {
     m.opt("input-media-keys", "yes");
     m.opt("media-controls", "yes");
     m.opt("scripts", &p(&ui.join("doga.lua")));
-    let has_file = std::env::args_os().len() > 1;
+    let has_file = std::env::args_os().len() > 1 && !settings_page;
     m.opt(
         "script-opts",
         &format!(
-            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={}",
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={}",
             opt_quote(&p(data)),
             opt_quote(&p(ui)),
             if has_file { "yes" } else { "no" },
             update::VERSION,
-            if portable { "yes" } else { "no" }
+            if portable { "yes" } else { "no" },
+            if settings_page { "yes" } else { "no" }
         ),
     );
 }

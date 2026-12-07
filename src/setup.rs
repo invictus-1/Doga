@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Installer and uninstaller.
 //!
 //! The installer is doga.exe with a payload appended (see pack.rs). It unpacks the engine
@@ -133,18 +136,23 @@ pub fn run_installer(pl: Payload) {
     mpv.opt(
         "script-opts",
         &format!(
-            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={}",
+            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={},setup-open={}",
             crate::opt_quote(&fwd(&ui)),
             crate::opt_quote(&fwd(&dir)),
             yn(existing),
             yn(dry_run()),
             yn(auto),
             yn(had_desktop.unwrap_or(true)),
-            yn(if existing { had_assoc } else { true })
+            yn(if existing { had_assoc } else { true }),
+            // Seikatsu updates apps that weren't open, and they should stay that way
+            yn(!std::env::args_os().any(|a| a == "--no-open"))
         ),
     );
     if let Err(e) = mpv.initialize() {
         win::message_box("Dōga Setup", &format!("Could not start:\n{e}"));
+        drop(mpv);
+        sys::unload(&dll);
+        let _ = std::fs::remove_dir_all(&tmp);
         return;
     }
     let mpv = Arc::new(mpv);
@@ -240,22 +248,22 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
     let file_share = 0.9;
 
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    progress(m, 0.0, "Copying the player");
     let target_exe = dir.join("doga.exe");
     // when updating, the old Dōga may still be closing: give it a moment
     let t0 = std::time::Instant::now();
-    loop {
-        match std::fs::write(&target_exe, &exe) {
-            Ok(()) => break,
-            // a running exe refuses with "access denied" (5) or "in use by another process" (32)
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) && t0.elapsed().as_secs() < 15 => {
-                progress(m, 0.0, "Waiting for Dōga to close");
-                std::thread::sleep(std::time::Duration::from_millis(300));
-            }
-            Err(e) if matches!(e.raw_os_error(), Some(5 | 32)) => return Err("Dōga is running. Close it and try again.".into()),
-            Err(e) => return Err(format!("Could not write doga.exe: {e}")),
+    while in_use(&target_exe) || in_use(&dir.join("libmpv-2.dll")) {
+        if t0.elapsed().as_secs() >= 15 {
+            return Err("Dōga is running. Close it and try again.".into());
         }
+        progress(m, 0.0, "Waiting for Dōga to close");
+        std::thread::sleep(std::time::Duration::from_millis(300));
     }
+
+    // Everything is written beside the old files first and swapped in at the end, so a full disk
+    // or a power cut on the way leaves the Dōga that was there.
+    let mut swap = Swap::default();
+    progress(m, 0.0, "Copying the player");
+    std::fs::write(swap.add(&target_exe), &exe).map_err(|e| format!("Could not write doga.exe: {e}"))?;
     done += exe.len() as u64;
 
     for (rel, size) in &files {
@@ -266,11 +274,12 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        copy_with_progress(&src, &dst, |n| progress(m, file_share * (done + n) as f64 / total as f64, label))
+        copy_with_progress(&src, &swap.add(&dst), |n| progress(m, file_share * (done + n) as f64 / total as f64, label))
             .map_err(|e| format!("Could not copy {rel}: {e}"))?;
         done += size;
     }
-    std::fs::write(dir.join(MARKER), VERSION).map_err(|e| e.to_string())?;
+    std::fs::write(swap.add(&dir.join(MARKER)), VERSION).map_err(|e| e.to_string())?;
+    swap.finish().map_err(|e| format!("Could not replace the old files, so they were left as they are: {e}"))?;
 
     let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), Some("Registering the uninstaller")]
         .into_iter()
@@ -300,6 +309,65 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
     Ok(())
 }
 
+/// Whether a file exists and something runs or holds it.
+fn in_use(p: &Path) -> bool {
+    p.is_file() && std::fs::OpenOptions::new().write(true).open(p).is_err_and(|e| matches!(e.raw_os_error(), Some(5 | 32)))
+}
+
+/// New files waiting beside the ones they replace. Dropped before `finish`, it removes them again.
+#[derive(Default)]
+struct Swap(Vec<PathBuf>);
+
+impl Swap {
+    fn beside(p: &Path, end: &str) -> PathBuf {
+        let mut s = p.as_os_str().to_owned();
+        s.push(end);
+        PathBuf::from(s)
+    }
+
+    /// Where to write the new version of `p`.
+    fn add(&mut self, p: &Path) -> PathBuf {
+        self.0.push(p.to_path_buf());
+        Swap::beside(p, ".new")
+    }
+
+    /// Put every new file in place, or on any error put the old ones back.
+    fn finish(mut self) -> std::io::Result<()> {
+        let files = std::mem::take(&mut self.0);
+        let old = |p: &Path| Swap::beside(p, ".old");
+        let mut moved: Vec<(&PathBuf, bool)> = Vec::new();
+        let r = files.iter().try_for_each(|p| {
+            let had = p.exists();
+            if had {
+                std::fs::rename(p, old(p))?;
+            }
+            moved.push((p, had));
+            std::fs::rename(Swap::beside(p, ".new"), p)
+        });
+        for (p, had) in moved.iter().rev() {
+            if r.is_ok() {
+                let _ = std::fs::remove_file(old(p));
+            } else if *had {
+                let _ = std::fs::rename(old(p), p);
+            } else {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+        if r.is_err() {
+            self.0 = files; // the rest of the new ones go when this is dropped
+        }
+        r
+    }
+}
+
+impl Drop for Swap {
+    fn drop(&mut self) {
+        for p in &self.0 {
+            let _ = std::fs::remove_file(Swap::beside(p, ".new"));
+        }
+    }
+}
+
 fn copy_with_progress(src: &Path, dst: &Path, mut tick: impl FnMut(u64)) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let mut r = std::fs::File::open(src)?;
@@ -315,7 +383,7 @@ fn copy_with_progress(src: &Path, dst: &Path, mut tick: impl FnMut(u64)) -> std:
         n += k as u64;
         tick(n);
     }
-    Ok(())
+    w.sync_all()
 }
 
 fn register_types(exe: &Path) {
@@ -345,7 +413,7 @@ fn register_uninstall(dir: &Path, exe: &Path, bytes: u64, desktop: bool) {
     let exe_s = exe.to_string_lossy();
     sys::reg_str(UNINSTALL_KEY, "DisplayName", "Dōga");
     sys::reg_str(UNINSTALL_KEY, "DisplayVersion", VERSION);
-    sys::reg_str(UNINSTALL_KEY, "Publisher", "Dōga");
+    sys::reg_str(UNINSTALL_KEY, "Publisher", "invictus-1");
     sys::reg_str(UNINSTALL_KEY, "DisplayIcon", &format!("\"{exe_s}\",0"));
     sys::reg_str(UNINSTALL_KEY, "InstallLocation", &dir.to_string_lossy());
     sys::reg_str(UNINSTALL_KEY, "UninstallString", &format!("\"{exe_s}\" --uninstall"));
@@ -387,11 +455,7 @@ pub fn run_uninstaller(args: &[String]) {
     }
     std::thread::sleep(std::time::Duration::from_millis(600));
     // Nothing is touched while Dōga is still open (its files can't be deleted then).
-    let in_use = |f: &str| {
-        let p = dir.join(f);
-        p.is_file() && std::fs::OpenOptions::new().write(true).open(&p).is_err()
-    };
-    while in_use("doga.exe") || in_use("libmpv-2.dll") {
+    while in_use(&dir.join("doga.exe")) || in_use(&dir.join("libmpv-2.dll")) {
         if !sys::ask("Uninstall Dōga", "Dōga is still open.\n\nClose it, then choose Yes to continue. No leaves everything as it is.") {
             return;
         }
@@ -444,5 +508,41 @@ pub fn run_uninstaller(args: &[String]) {
         sys::info("Dōga", "Dōga was removed.");
     } else {
         sys::info("Dōga", &format!("Dōga was unregistered, but some files in {} are in use. Close Dōga and delete the folder.", dir.display()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_swap_leaves_the_old_files() {
+        let dir = std::env::temp_dir().join(format!("doga-swap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.exe"), dir.join("b.dll"));
+        let read = |p: &Path| std::fs::read_to_string(p).unwrap_or_default();
+        std::fs::write(&a, "old").unwrap();
+
+        // the second new file never got written
+        let mut s = Swap::default();
+        std::fs::write(s.add(&a), "new").unwrap();
+        s.add(&b);
+        assert!(s.finish().is_err());
+        assert_eq!((read(&a).as_str(), b.exists()), ("old", false));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left behind");
+
+        // stopped on the way
+        let mut s = Swap::default();
+        std::fs::write(s.add(&a), "half").unwrap();
+        drop(s);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+        let mut s = Swap::default();
+        std::fs::write(s.add(&a), "new").unwrap();
+        std::fs::write(s.add(&b), "new").unwrap();
+        s.finish().unwrap();
+        assert_eq!((read(&a).as_str(), read(&b).as_str()), ("new", "new"));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

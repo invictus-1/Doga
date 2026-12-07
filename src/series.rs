@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Series detection: given the file you opened, find the other videos in the same folder
 //! that belong to the same run ("Anime 1", "Anime 2", … but not "Car 5"), in order.
 //!
@@ -187,7 +190,7 @@ fn candidates(cleaned: &str) -> Vec<Cand> {
             *c = true;
         }
         let label = if season <= 1 { format!("E{ep:02}") } else { format!("S{season:02}E{ep:02}") };
-        out.push(Cand { start: ch[i].0, kind: Kind::SeasonEp, key: Key::Num(season, ep * 1000), label });
+        out.push(Cand { start: ch[i].0, kind: Kind::SeasonEp, key: Key::Num(season, ep.saturating_mul(1000)), label });
     }
 
     // plain numbers
@@ -228,7 +231,7 @@ fn candidates(cleaned: &str) -> Vec<Cand> {
                 s -= 1;
             }
             let text: String = ch[i..end].iter().map(|x| x.1).collect();
-            out.push(Cand { start: ch[s].0, kind: Kind::Number, key: Key::Num(0, whole.saturating_mul(1000) + frac), label: text });
+            out.push(Cand { start: ch[s].0, kind: Kind::Number, key: Key::Num(0, whole.saturating_mul(1000).saturating_add(frac)), label: text });
         }
         i = end.max(i + 1);
     }

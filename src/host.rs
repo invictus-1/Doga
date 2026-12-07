@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Host logic shared by the Windows app and the Android app: what the UI script asks of the
 //! host that isn't about windows or the OS (series playlists, the next episode, settings).
 

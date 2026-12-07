@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! A native placeholder window shown the instant the installer starts, while it unpacks the
 //! engine (≈1 s). Same size, title and dark frame as the real installer window, with a thin
 //! violet loading line, so the hand-over to the engine-drawn UI is seamless.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Posters for the Library, Directories and the Continue watching tab: one small frame per file,
 //! taken where it was left off (or a little way in).
 //!
@@ -205,7 +208,11 @@ fn run(main: Arc<Mpv>, dll: PathBuf, shared: Arc<(Mutex<State>, Condvar)>) {
                 None => return,
             }
         }
-        let img = take(eng.as_ref().unwrap(), &job, &mut size).map(Arc::new);
+        let (img, clean) = take(eng.as_ref().unwrap(), &job, &mut size);
+        let img = img.map(Arc::new);
+        if !clean {
+            eng = None; // it may still be busy with that file, and the next one would pay for it
+        }
         let on = shared.0.lock().unwrap().done(job, img);
         for id in on {
             let _ = main.command(&["script-message-to", "doga", "doga-sheet-more", &id.to_string()]);
@@ -213,12 +220,13 @@ fn run(main: Arc<Mpv>, dll: PathBuf, shared: Arc<(Mutex<State>, Condvar)>) {
     }
 }
 
-fn take(m: &Mpv, job: &Req, size: &mut (u32, u32)) -> Option<Vec<u8>> {
+/// The picture, and whether the engine is done with the file.
+fn take(m: &Mpv, job: &Req, size: &mut (u32, u32)) -> (Option<Vec<u8>>, bool) {
     if *size != (job.w, job.h) {
         m.set_prop(
             "vf",
             &format!(
-                "lavfi=[scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black]",
+                "lavfi=[scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black,setsar=1]",
                 w = job.w,
                 h = job.h
             ),
@@ -227,22 +235,27 @@ fn take(m: &Mpv, job: &Req, size: &mut (u32, u32)) -> Option<Vec<u8>> {
     }
     // Open the file straight at the moment wanted (keyframe before it), so one decode does.
     m.set_prop("start", &job.start());
-    let _ = m.command(&["loadfile", &job.path, "replace"]);
-    let loaded = wait_for(m, Duration::from_secs(8), |ev| match ev {
+    let _ = m.command(&["loadfile", crate::thumbs::video(&job.path), "replace"]);
+    // (long enough for a hard drive that has to wake up)
+    let mut ended = false;
+    let loaded = wait_for(m, Duration::from_secs(20), |ev| match ev {
         Ev::FileLoaded => Some(true),
-        Ev::EndFile => Some(false),
+        Ev::EndFile => {
+            ended = true;
+            Some(false)
+        }
         _ => None,
     });
     if !loaded {
-        return None;
+        return (None, ended);
     }
     let shown = wait_for(m, Duration::from_secs(4), |ev| matches!(ev, Ev::PlaybackRestart).then_some(true));
     let frame = if shown { m.screenshot_bgra().filter(|f| f.w == job.w && f.h == job.h) } else { None };
     // Close it and take its end-of-file event here, or the next request would read it as its own
     // file failing to open.
     let _ = m.command(&["stop"]);
-    wait_for(m, Duration::from_secs(2), |ev| matches!(ev, Ev::EndFile).then_some(true));
-    frame.map(|f| f.data)
+    let closed = wait_for(m, Duration::from_secs(2), |ev| matches!(ev, Ev::EndFile).then_some(true));
+    (frame.map(|f| f.data), closed)
 }
 
 #[cfg(test)]

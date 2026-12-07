@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Directories: the folders the user added, scanned for videos (the UI's Directories page).
 //!
 //! The UI script keeps the list of folders and asks for a scan (`doga-scan <folder>…`). It runs on

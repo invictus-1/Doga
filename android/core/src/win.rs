@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
+
 //! Library loading for `mpv.rs` (named `win` so the shared code compiles unchanged):
 //! on Android it is dlopen / dlsym. The Kotlin side has already loaded libmpv.so with
 //! System.loadLibrary, so dlopen by name just hands back that copy.
