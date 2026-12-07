@@ -1,20 +1,22 @@
-//! Posters for the Continue watching tab and the Directories page: one small frame per file, taken
-//! where it was left off (or a little way in).
+//! Posters for the Library, Directories and the Continue watching tab: one small frame per file,
+//! taken where it was left off (or a little way in).
 //!
 //! Like the scrub thumbnails (`thumbs.rs`) this runs a hidden libmpv instance on its own thread,
-//! but one that hops from file to file: for each request it opens the file at that moment
-//! (nearest keyframe), scales the first frame into the requested box (letterboxed in black) and
-//! hands the UI a pointer it can show with `overlay-add`. The scrub thumbnails keep their own
-//! instance, so hovering the seek bar and filling the tab never undo each other's work.
+//! but one that hops from file to file: for each poster it opens the file at that moment (nearest
+//! keyframe) and scales the first frame into the requested box (letterboxed in black).
 //!
-//! Nothing is written to disk. A poster lives until the UI says it has let go of it (it keeps a
-//! limited number), so a buffer it may still be pointing at is never freed. The engine is shut down again
-//! after a minute without requests.
+//! The UI never shows posters one by one. mpv repacks every bitmap on screen whenever one of them
+//! changes, so a page of them would be repacked once per poster for every step of a scroll. It
+//! asks for a sheet instead: one bitmap, somewhat taller than the screen, with each poster in its
+//! place and nothing in between. Scrolling then shows another part of the same sheet. Posters that
+//! aren't ready are put on it as they come, and the UI is told.
+//!
+//! Nothing is written to disk. A sheet's memory stays until the UI says it is done with it. The
+//! engine is shut down after a minute without work.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::mpv::{Ev, Mpv};
@@ -30,7 +32,7 @@ pub struct Req {
 }
 
 impl Req {
-    /// `doga-poster <path> <seconds> <w> <h>` from the UI script.
+    /// `… <path> <seconds> <w> <h>` from the UI script.
     pub fn parse(args: &[String]) -> Option<Req> {
         Some(Req {
             path: args.get(1)?.clone(),
@@ -46,88 +48,154 @@ impl Req {
     }
 }
 
-pub enum Msg {
-    Want(Req),
-    /// the UI no longer holds this poster: its memory can go
-    Drop(Req),
+/// Finished posters kept for the next sheet, in bytes; the longest unused go first.
+const KEEP: usize = 96 * 1024 * 1024;
+
+struct Sheet {
+    w: usize,
+    h: usize,
+    buf: Vec<u8>,
+    items: Vec<(Req, usize, usize)>,
 }
 
-impl Msg {
-    /// `doga-poster …` or `doga-poster-drop …` (same arguments)
-    pub fn parse(args: &[String]) -> Option<Msg> {
-        let r = Req::parse(args)?;
-        Some(if args[0] == "doga-poster-drop" { Msg::Drop(r) } else { Msg::Want(r) })
+impl Sheet {
+    /// `<w> <h> <poster w> <poster h> <list>`, the list one poster a line: seconds, x, y, path
+    fn parse(a: &[String]) -> Option<Sheet> {
+        let n = |i: usize| a.get(i).and_then(|v| v.parse::<usize>().ok());
+        let (w, h, pw, ph) = (n(0)?, n(1)?, n(2)?, n(3)?);
+        if w == 0 || h == 0 || w > 16384 || h > 32768 || pw == 0 || ph == 0 || pw > 1024 || ph > 1024 {
+            return None;
+        }
+        let item = |l: &str| {
+            let mut p = l.splitn(4, '\t');
+            let (t, x, y) = (p.next()?.parse().ok()?, p.next()?.parse().ok()?, p.next()?.parse().ok()?);
+            Some((Req { path: p.next()?.to_string(), t, w: pw as u32, h: ph as u32 }, x, y))
+        };
+        Some(Sheet { w, h, buf: vec![0; w * h * 4], items: a.get(4)?.split('\n').filter_map(item).collect() })
+    }
+
+    /// Copy a poster to its place; what sticks out past the sheet's edges is left off.
+    fn paste(&mut self, img: &[u8], pw: usize, ph: usize, x: usize, y: usize) {
+        if x >= self.w || img.len() < pw * ph * 4 {
+            return;
+        }
+        let n = pw.min(self.w - x) * 4;
+        for r in 0..ph.min(self.h.saturating_sub(y)) {
+            let at = ((y + r) * self.w + x) * 4;
+            self.buf[at..at + n].copy_from_slice(&img[r * pw * 4..r * pw * 4 + n]);
+        }
     }
 }
 
-/// Requests waiting beyond this are dropped (the oldest first); the UI is told, and asks again for rows in view.
-const MAX_QUEUED: usize = 64;
-
-pub fn spawn(main: Arc<Mpv>, dll: PathBuf) -> Sender<Msg> {
-    let (tx, rx) = channel();
-    let _ = std::thread::Builder::new().name("doga-posters".into()).spawn(move || run(main, dll, rx));
-    tx
+struct Kept {
+    used: u64,
+    img: Option<Arc<Vec<u8>>>, // None: this file gives no picture
 }
 
-fn run(main: Arc<Mpv>, dll: PathBuf, rx: Receiver<Msg>) {
-    let mut eng: Option<Mpv> = None;
-    let mut size = (0u32, 0u32);
-    // Buffers stay until the UI drops them; it may be showing any of them.
-    let mut cache: HashMap<Req, Option<Box<[u8]>>> = HashMap::new();
-    let mut queue: VecDeque<Req> = VecDeque::new();
-    let mut queued: HashSet<Req> = HashSet::new();
+#[derive(Default)]
+struct State {
+    sheets: HashMap<u64, Sheet>,
+    kept: HashMap<Req, Kept>,
+    wanted: VecDeque<Req>,
+    clock: u64,
+}
 
-    loop {
-        // Take everything that has arrived; sleep when there is nothing to do.
-        if queue.is_empty() {
-            match rx.recv_timeout(Duration::from_secs(60)) {
-                Ok(Msg::Want(r)) => {
-                    queued.insert(r.clone());
-                    queue.push_back(r);
-                }
-                Ok(Msg::Drop(r)) => {
-                    cache.remove(&r);
-                    continue;
-                }
-                Err(RecvTimeoutError::Timeout) => {
-                    eng = None; // idle: give the memory back
-                    continue;
-                }
-                Err(RecvTimeoutError::Disconnected) => return,
-            }
-        }
-        while let Ok(msg) = rx.try_recv() {
-            match msg {
-                Msg::Want(r) => {
-                    if queued.insert(r.clone()) {
-                        queue.push_back(r);
+impl State {
+    fn add(&mut self, id: u64, mut s: Sheet) {
+        // the newest sheet says what is worth making, in its order
+        self.wanted.clear();
+        for (req, x, y) in std::mem::take(&mut s.items) {
+            self.clock += 1;
+            match self.kept.get_mut(&req) {
+                Some(k) => {
+                    k.used = self.clock;
+                    if let Some(img) = &k.img {
+                        s.paste(img, req.w as usize, req.h as usize, x, y);
                     }
                 }
-                Msg::Drop(r) => {
-                    cache.remove(&r);
+                None => {
+                    self.wanted.push_back(req.clone());
+                    s.items.push((req, x, y)); // still to come
                 }
             }
         }
-        while queue.len() > MAX_QUEUED {
-            if let Some(old) = queue.pop_front() {
-                queued.remove(&old);
-                let _ = main.command(&["script-message-to", "doga", "doga-poster-ready", &old.path, &old.t.to_string(), "-1", &old.w.to_string(), &old.h.to_string()]);
+        self.sheets.insert(id, s);
+    }
+
+    /// A poster is done: keep it, and put it on the sheets that wait for it (returned).
+    fn done(&mut self, req: Req, img: Option<Arc<Vec<u8>>>) -> Vec<u64> {
+        let mut on = Vec::new();
+        if let Some(img) = &img {
+            for (id, s) in &mut self.sheets {
+                let places: Vec<_> = s.items.iter().filter(|i| i.0 == req).map(|i| (i.1, i.2)).collect();
+                for &(x, y) in &places {
+                    s.paste(img, req.w as usize, req.h as usize, x, y);
+                }
+                if !places.is_empty() {
+                    on.push(*id);
+                }
             }
         }
-        let Some(job) = queue.pop_front() else { continue };
-        queued.remove(&job);
-        if job.w == 0 || job.h == 0 || job.w > 1024 || job.h > 1024 {
-            continue;
+        self.clock += 1;
+        self.kept.insert(req, Kept { used: self.clock, img });
+        let size = |k: &Kept| k.img.as_ref().map_or(0, |i| i.len());
+        while self.kept.values().map(size).sum::<usize>() > KEEP {
+            let Some(old) = self.kept.iter().filter(|(_, k)| k.img.is_some()).min_by_key(|(_, k)| k.used).map(|(r, _)| r.clone()) else { break };
+            self.kept.remove(&old);
         }
+        on
+    }
+}
 
-        if let Some(done) = cache.get(&job) {
-            match done {
-                Some(buf) => notify(&main, &job, Some((buf.as_ptr() as usize, job.w, job.h))),
-                None => notify(&main, &job, None),
+pub struct Posters {
+    main: Arc<Mpv>,
+    shared: Arc<(Mutex<State>, Condvar)>,
+}
+
+impl Posters {
+    pub fn spawn(main: Arc<Mpv>, dll: PathBuf) -> Posters {
+        let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
+        let (m, s) = (main.clone(), shared.clone());
+        let _ = std::thread::Builder::new().name("doga-posters".into()).spawn(move || run(m, dll, s));
+        Posters { main, shared }
+    }
+
+    /// `doga-sheet <number> <w> <h> <poster w> <poster h> <list>` → `doga-sheet-ready <number> <address>`,
+    /// then `doga-sheet-more <number>` as posters are added; `doga-sheet-free <number>` ends it.
+    pub fn message(&self, args: &[String]) {
+        let Some(id) = args.get(1).and_then(|v| v.parse::<u64>().ok()) else { return };
+        if args[0] == "doga-sheet-free" {
+            self.shared.0.lock().unwrap().sheets.remove(&id);
+            return;
+        }
+        let Some(s) = Sheet::parse(&args[2..]) else { return };
+        let addr = (s.buf.as_ptr() as usize).to_string(); // moving the Vec doesn't move its memory
+        self.shared.0.lock().unwrap().add(id, s);
+        self.shared.1.notify_one();
+        let _ = self.main.command(&["script-message-to", "doga", "doga-sheet-ready", &args[1], &addr]);
+    }
+}
+
+fn run(main: Arc<Mpv>, dll: PathBuf, shared: Arc<(Mutex<State>, Condvar)>) {
+    let mut eng: Option<Mpv> = None;
+    let mut size = (0u32, 0u32);
+    loop {
+        let job = {
+            let mut st = shared.0.lock().unwrap();
+            loop {
+                if let Some(j) = st.wanted.pop_front() {
+                    if !st.kept.contains_key(&j) {
+                        break j;
+                    }
+                    continue;
+                }
+                let (g, timeout) = shared.1.wait_timeout(st, Duration::from_secs(60)).unwrap();
+                st = g;
+                if timeout.timed_out() && st.wanted.is_empty() {
+                    eng = None; // idle: give the memory back
+                }
             }
-            continue;
-        }
-
+        };
         if eng.is_none() {
             match start_engine(&dll) {
                 Some(m) => {
@@ -137,66 +205,71 @@ fn run(main: Arc<Mpv>, dll: PathBuf, rx: Receiver<Msg>) {
                 None => return,
             }
         }
-        let m = eng.as_ref().unwrap();
-        if size != (job.w, job.h) {
-            m.set_prop(
-                "vf",
-                &format!(
-                    "lavfi=[scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black]",
-                    w = job.w,
-                    h = job.h
-                ),
-            );
-            size = (job.w, job.h);
-        }
-        // Open the file straight at the moment wanted (keyframe before it), so one decode does.
-        m.set_prop("start", &job.start());
-        let _ = m.command(&["loadfile", &job.path, "replace"]);
-        let loaded = wait_for(m, Duration::from_secs(8), |ev| match ev {
-            Ev::FileLoaded => Some(true),
-            Ev::EndFile => Some(false),
-            _ => None,
-        });
-        let frame = if loaded && wait_for(m, Duration::from_secs(4), |ev| matches!(ev, Ev::PlaybackRestart).then_some(true)) {
-            m.screenshot_bgra().filter(|f| f.w == job.w && f.h == job.h)
-        } else {
-            None
-        };
-        if loaded {
-            // Close it and take its end-of-file event here, or the next request would read it
-            // as its own file failing to open.
-            let _ = m.command(&["stop"]);
-            wait_for(m, Duration::from_secs(2), |ev| matches!(ev, Ev::EndFile).then_some(true));
-        }
-
-        match frame {
-            Some(f) => {
-                let buf = f.data.into_boxed_slice();
-                let addr = buf.as_ptr() as usize;
-                cache.insert(job.clone(), Some(buf));
-                notify(&main, &job, Some((addr, job.w, job.h)));
-            }
-            None => {
-                cache.insert(job.clone(), None);
-                notify(&main, &job, None);
-            }
+        let img = take(eng.as_ref().unwrap(), &job, &mut size).map(Arc::new);
+        let on = shared.0.lock().unwrap().done(job, img);
+        for id in on {
+            let _ = main.command(&["script-message-to", "doga", "doga-sheet-more", &id.to_string()]);
         }
     }
 }
 
-fn notify(main: &Mpv, job: &Req, img: Option<(usize, u32, u32)>) {
-    let t = job.t.to_string();
-    let _ = match img {
-        Some((addr, w, h)) => main.command(&[
-            "script-message-to",
-            "doga",
-            "doga-poster-ready",
-            &job.path,
-            &t,
-            &addr.to_string(),
-            &w.to_string(),
-            &h.to_string(),
-        ]),
-        None => main.command(&["script-message-to", "doga", "doga-poster-ready", &job.path, &t, "0", &job.w.to_string(), &job.h.to_string()]),
-    };
+fn take(m: &Mpv, job: &Req, size: &mut (u32, u32)) -> Option<Vec<u8>> {
+    if *size != (job.w, job.h) {
+        m.set_prop(
+            "vf",
+            &format!(
+                "lavfi=[scale={w}:{h}:force_original_aspect_ratio=decrease:flags=bilinear,pad={w}:{h}:-1:-1:color=black]",
+                w = job.w,
+                h = job.h
+            ),
+        );
+        *size = (job.w, job.h);
+    }
+    // Open the file straight at the moment wanted (keyframe before it), so one decode does.
+    m.set_prop("start", &job.start());
+    let _ = m.command(&["loadfile", &job.path, "replace"]);
+    let loaded = wait_for(m, Duration::from_secs(8), |ev| match ev {
+        Ev::FileLoaded => Some(true),
+        Ev::EndFile => Some(false),
+        _ => None,
+    });
+    if !loaded {
+        return None;
+    }
+    let shown = wait_for(m, Duration::from_secs(4), |ev| matches!(ev, Ev::PlaybackRestart).then_some(true));
+    let frame = if shown { m.screenshot_bgra().filter(|f| f.w == job.w && f.h == job.h) } else { None };
+    // Close it and take its end-of-file event here, or the next request would read it as its own
+    // file failing to open.
+    let _ = m.command(&["stop"]);
+    wait_for(m, Duration::from_secs(2), |ev| matches!(ev, Ev::EndFile).then_some(true));
+    frame.map(|f| f.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(list: &str) -> Sheet {
+        let a: Vec<String> = ["4", "4", "2", "2", list].iter().map(|s| s.to_string()).collect();
+        Sheet::parse(&a).unwrap()
+    }
+    fn px(s: &Sheet) -> Vec<u8> {
+        s.buf.chunks(4).map(|p| p[0]).collect()
+    }
+
+    #[test]
+    fn posters_land_in_their_place_now_or_later() {
+        let mut st = State::default();
+        st.add(1, sheet("-10\t0\t0\ta\tb.mkv\n5\t2\t3\tc.mkv"));
+        assert_eq!(st.wanted.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(), ["a\tb.mkv", "c.mkv"]);
+        let (a, c) = (st.wanted[0].clone(), st.wanted[1].clone());
+        assert_eq!(st.done(a, Some(Arc::new(vec![7; 16]))), [1]);
+        assert_eq!(st.done(c, Some(Arc::new(vec![9; 16]))), [1]); // half of it past the bottom edge
+        let want = [7, 7, 0, 0, 7, 7, 0, 0, 0, 0, 0, 0, 0, 0, 9, 9];
+        assert_eq!(px(&st.sheets[&1]), want);
+        // the next sheet has them from the start
+        st.add(2, sheet("-10\t0\t0\ta\tb.mkv\n5\t2\t3\tc.mkv"));
+        assert!(st.wanted.is_empty());
+        assert_eq!(px(&st.sheets[&2]), want);
+    }
 }

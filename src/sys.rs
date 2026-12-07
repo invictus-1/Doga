@@ -41,24 +41,10 @@ extern "system" {
     fn CoTaskMemFree(p: *mut c_void);
 }
 
-#[repr(C)]
-struct BrowseInfoW {
-    owner: *mut c_void,
-    root: *const c_void,
-    display: *mut u16,
-    title: *const u16,
-    flags: u32,
-    callback: *const c_void,
-    lparam: isize,
-    image: i32,
-}
-
 #[link(name = "shell32")]
 extern "system" {
     fn SHChangeNotify(event: i32, flags: u32, a: *const c_void, b: *const c_void);
     fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: Handle, out: *mut *mut u16) -> i32;
-    fn SHBrowseForFolderW(bi: *const BrowseInfoW) -> *mut c_void;
-    fn SHGetPathFromIDListW(pidl: *const c_void, out: *mut u16) -> i32;
     fn ShellExecuteW(hwnd: *mut c_void, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
 }
 
@@ -412,32 +398,72 @@ pub fn create_shortcut(lnk: &Path, target: &Path, workdir: &Path, description: &
     }
 }
 
-/// Folder picker. Returns the chosen folder.
+/// Folder picker. Returns the chosen folder. (Call com_init on this thread first.)
 pub fn pick_folder(owner: isize, title: &str) -> Option<PathBuf> {
-    let mut name = vec![0u16; 260];
-    let t = wide(OsStr::new(title));
-    let bi = BrowseInfoW {
-        owner: owner as *mut c_void,
-        root: std::ptr::null(),
-        display: name.as_mut_ptr(),
-        title: t.as_ptr(),
-        flags: 0x1 | 0x10 | 0x40, // RETURNONLYFSDIRS | EDITBOX | NEWDIALOGSTYLE
-        callback: std::ptr::null(),
-        lparam: 0,
-        image: 0,
-    };
-    let pidl = unsafe { SHBrowseForFolderW(&bi) };
-    if pidl.is_null() {
-        return None;
+    pick_folders(owner, title, None, false).into_iter().next()
+}
+
+/// Explorer's own window (IFileOpenDialog) for choosing folders, several at once with `many`.
+pub fn pick_folders(owner: isize, title: &str, ok: Option<&str>, many: bool) -> Vec<PathBuf> {
+    const PICKFOLDERS: u32 = 0x20;
+    const REST: u32 = 0x8 | 0x40 | 0x800; // NOCHANGEDIR | FORCEFILESYSTEM | PATHMUSTEXIST
+    const MULTI: u32 = 0x200;
+    const FILESYSPATH: u32 = 0x8005_8000;
+    let clsid = Guid(0xDC1C5A9C, 0xE88A, 0x4DDE, [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7]);
+    let iid = Guid(0xD57C7288, 0xD4AD, 0x4768, [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60]);
+    type Obj = *mut c_void;
+    type Rel = unsafe extern "system" fn(Obj) -> u32;
+    type SetN = unsafe extern "system" fn(Obj, u32) -> i32;
+    type GetN = unsafe extern "system" fn(Obj, *mut u32) -> i32;
+    type SetW = unsafe extern "system" fn(Obj, *const u16) -> i32;
+    type Show = unsafe extern "system" fn(Obj, *mut c_void) -> i32;
+    type Get = unsafe extern "system" fn(Obj, *mut Obj) -> i32;
+    type At = unsafe extern "system" fn(Obj, u32, *mut Obj) -> i32;
+    type Name = unsafe extern "system" fn(Obj, u32, *mut *mut u16) -> i32;
+    // method i of a COM object
+    unsafe fn f(o: Obj, i: usize) -> usize {
+        *(*(o as *const *const usize)).add(i)
     }
-    let mut buf = vec![0u16; 1024];
-    let ok = unsafe { SHGetPathFromIDListW(pidl, buf.as_mut_ptr()) } != 0;
-    unsafe { CoTaskMemFree(pidl) };
-    if !ok {
-        return None;
+    let mut out = Vec::new();
+    unsafe {
+        let mut d: Obj = std::ptr::null_mut();
+        if CoCreateInstance(&clsid, std::ptr::null(), 1, &iid, &mut d) != 0 || d.is_null() {
+            return out;
+        }
+        let mut opts = 0u32;
+        std::mem::transmute::<usize, GetN>(f(d, 10))(d, &mut opts);
+        std::mem::transmute::<usize, SetN>(f(d, 9))(d, opts | PICKFOLDERS | REST | if many { MULTI } else { 0 });
+        let t = wide(OsStr::new(title));
+        std::mem::transmute::<usize, SetW>(f(d, 17))(d, t.as_ptr());
+        if let Some(ok) = ok {
+            let l = wide(OsStr::new(ok));
+            std::mem::transmute::<usize, SetW>(f(d, 18))(d, l.as_ptr());
+        }
+        let mut list: Obj = std::ptr::null_mut();
+        if std::mem::transmute::<usize, Show>(f(d, 3))(d, owner as *mut c_void) == 0
+            && std::mem::transmute::<usize, Get>(f(d, 27))(d, &mut list) == 0
+            && !list.is_null()
+        {
+            let mut n = 0u32;
+            std::mem::transmute::<usize, GetN>(f(list, 7))(list, &mut n);
+            for i in 0..n {
+                let mut item: Obj = std::ptr::null_mut();
+                if std::mem::transmute::<usize, At>(f(list, 8))(list, i, &mut item) != 0 || item.is_null() {
+                    continue;
+                }
+                let mut p: *mut u16 = std::ptr::null_mut();
+                if std::mem::transmute::<usize, Name>(f(item, 5))(item, FILESYSPATH, &mut p) == 0 && !p.is_null() {
+                    let len = (0..).take_while(|&k| *p.add(k) != 0).count();
+                    out.push(PathBuf::from(OsString::from_wide(std::slice::from_raw_parts(p, len))));
+                    CoTaskMemFree(p as *mut c_void);
+                }
+                std::mem::transmute::<usize, Rel>(f(item, 2))(item);
+            }
+            std::mem::transmute::<usize, Rel>(f(list, 2))(list);
+        }
+        std::mem::transmute::<usize, Rel>(f(d, 2))(d);
     }
-    let n = buf.iter().position(|&c| c == 0).unwrap_or(0);
-    Some(PathBuf::from(OsString::from_wide(&buf[..n])))
+    out
 }
 
 /// Put a tightly packed, top-down BGRA image on the clipboard as a plain bitmap (CF_DIB),

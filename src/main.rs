@@ -189,7 +189,7 @@ fn run_player() {
     step("engine initialized");
     let mpv = Arc::new(mpv);
     let thumbs = thumbs::spawn(mpv.clone(), dll.clone());
-    let posters = posters::spawn(mpv.clone(), dll.clone());
+    let posters = posters::Posters::spawn(mpv.clone(), dll.clone());
     let preview = preview::spawn(mpv.clone(), dll.clone());
 
     for (i, f) in args.iter().enumerate() {
@@ -248,11 +248,7 @@ fn run_player() {
                         let _ = preview.send(c);
                     }
                 }
-                Some("doga-poster" | "doga-poster-drop") => {
-                    if let Some(r) = posters::Msg::parse(&args) {
-                        let _ = posters.send(r);
-                    }
-                }
+                Some("doga-sheet" | "doga-sheet-free") => posters.message(&args),
                 _ => {}
             },
             _ => {}
@@ -499,12 +495,18 @@ fn screenshot_dir() -> Option<PathBuf> {
     sys::pictures_dir().map(|p| p.join("Dōga"))
 }
 
-/// Directories › Add: Windows' folder picker.
+/// Library and Directories › Add: an Explorer window to pick folders in, one or several.
 fn add_folder_dialog(m: &Mpv) {
     let owner: isize = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
     sys::com_init(); // the dialog needs it
-    if let Some(dir) = sys::pick_folder(owner, "Choose a folder with videos") {
-        let _ = m.command(&["script-message-to", "doga", "doga-lib-picked", &dir.to_string_lossy()]);
+    let dirs: Vec<String> = sys::pick_folders(owner, "Choose folders with videos", Some("Add"), true)
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect();
+    if !dirs.is_empty() {
+        let mut args = vec!["script-message-to", "doga", "doga-lib-picked"];
+        args.extend(dirs.iter().map(String::as_str));
+        let _ = m.command(&args);
     }
 }
 

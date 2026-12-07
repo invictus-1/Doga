@@ -87,7 +87,7 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> R
     });
 
     let thumbs = thumbs::spawn(mpv.clone(), lib.clone());
-    let posters = posters::spawn(mpv.clone(), lib.clone());
+    let posters = posters::Posters::spawn(mpv.clone(), lib.clone());
     let preview = preview::spawn(mpv.clone(), lib);
     let data = data.to_path_buf();
     std::thread::Builder::new()
@@ -105,7 +105,7 @@ fn to_java(msg: &str) {
     }
 }
 
-fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters: Sender<posters::Msg>, preview: Sender<preview::Cmd>) {
+fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters: posters::Posters, preview: Sender<preview::Cmd>) {
     loop {
         match mpv.wait(-1.0) {
             Ev::Shutdown => break,
@@ -132,11 +132,7 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
                         let _ = preview.send(c);
                     }
                 }
-                Some("doga-poster" | "doga-poster-drop") => {
-                    if let Some(r) = posters::Msg::parse(&args) {
-                        let _ = posters.send(r);
-                    }
-                }
+                Some("doga-sheet" | "doga-sheet-free") => posters.message(&args),
                 Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
                 Some("doga-dirs") => {
                     if let Some(d) = args.get(1) {

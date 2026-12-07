@@ -2418,6 +2418,8 @@ render = function()
   end
   -- most renders (a time tick, a mouse move over the picture) draw exactly what is already up
   local data = table.concat(out, '\n')
+  -- pictures first: copying them takes a few ms, so this way both reach the screen together
+  CW.sync()
   if data ~= ov.data or ov.res_x ~= st.w or ov.res_y ~= st.h then
     ov.res_x, ov.res_y = st.w, st.h
     ov.data = data
@@ -2425,7 +2427,6 @@ render = function()
     bench.pushes = bench.pushes + 1
   end
   thumb_sync()
-  CW.sync()
   st.L.preview_sync()
 end
 
@@ -2534,10 +2535,8 @@ do
   local backups -- newest first: { t = os.time(), items = { { path, pos, dur, t } } }
   local KEEP = 10 -- backups kept; the oldest goes when there are more
   local ROW, PW, PH = 72, 96, 54 -- row height and poster box, css px
-  local ID0, IDS = 8, 55 -- overlay ids for posters (7 is the scrub preview, 63 the Library one)
+  local ID0 = 8 -- overlay ids 8 to 11: the poster sheet (7 is the scrub preview, 63 the Library one)
   local SORTS = { { 'recent', 'Last watched' }, { 'name', 'Name' }, { 'left', 'Time left' } }
-  local posters = {} -- by path and width: { t, w, h, use, addr, at = the moment addr shows }
-  local uses = 0
   local shown = {}   -- overlay id → what it shows
   CW.ROW, CW.scroll, CW.gen = ROW, 0, 0
 
@@ -2676,61 +2675,65 @@ do
     if kind == 'sort' then st.cm.x = z.x end
   end
 
-  -- A poster for this file near this moment: asked for once per file and size (again when the
-  -- moment moved on by more than a minute, except for the file playing now). pos -10 is "10% in".
-  -- have: only one that is already there, ask for nothing.
-  -- The host keeps a poster's memory until it is told here that nothing points at it any more.
-  local function let_go(path, t, w, h)
-    mp.commandv('script-message-to', 'main', 'doga-poster-drop', path, tostring(t), tostring(w), tostring(h))
+  -- Posters. Lists don't show them one by one (see src/posters.rs): each draw says where they go
+  -- (CW.sheet), the host puts them on one bitmap reaching at least half a screen past each edge, and
+  -- scrolling only moves the part of it that shows. A new sheet is asked for before the old one
+  -- runs out, and the old one stays up until it is there.
+  --
+  -- Which moment a file's poster shows: kept until the file has moved on by more than a minute
+  -- (and never changed for the one playing now). pos -10 is "10% in".
+  local moments = {}
+  local stale = false
+  function CW.moment(path, pos, cur)
+    local t, old = math.floor(pos or 0), moments[path]
+    if old and (cur or math.abs(old - t) <= 60) then return old end
+    if old then stale = true end
+    moments[path] = t
+    return t
   end
-  function CW.poster(path, pos, w, h, cur, have)
-    local key = w .. 'x' .. h .. path
-    local p = posters[key]
-    local t = math.floor(pos or 0)
-    if not have and (not p or (not cur and math.abs(p.t - t) > 60)) then
-      p = { path = path, t = t, w = w, h = h, addr = p and p.addr, at = p and p.at, use = p and p.use }
-      posters[key] = p
-      mp.commandv('script-message-to', 'main', 'doga-poster', path, tostring(t), tostring(w), tostring(h))
-    end
-    if not (p and p.addr) then return nil end
-    uses = uses + 1
-    p.use = uses
-    return p
+  local sheet, coming, sheets = nil, nil, 0
+  local function host(...) mp.commandv('script-message-to', 'main', ...) end
+  local function free(sh) if sh then host('doga-sheet-free', tostring(sh.id)) end end
+  -- o: key (what is listed), x, w, y, h (the list on screen), scroll, total, cw, ch (a poster on
+  -- screen), pw, ph (the same in the sheet, which may be smaller), list(from, to) → the posters
+  -- between two heights of the whole list: { path, t, x, y }
+  function CW.sheet(o)
+    o.key = table.concat({ o.key, r(o.w), r(o.total), o.cw, o.pw, o.ph }, '|')
+    CW.want = o
   end
-  mp.register_script_message('doga-poster-ready', function(path, t, addr, w, h)
-    t, w, h = tonumber(t), tonumber(w), tonumber(h)
-    local key = w .. 'x' .. h .. path
-    local p = posters[key]
-    local mine = p and p.t == t
-    if addr == '-1' then -- too many were waiting: ask again if it is still in view
-      if mine then
-        if p.addr then p.t = p.at else posters[key] = nil end
-        request_render()
-      end
-      return
-    end
-    if addr ~= '0' then
-      if mine then
-        if p.addr and p.at ~= t then let_go(path, p.at, w, h) end
-        uses = uses + 1
-        p.addr, p.at, p.use = addr, t, uses
-        -- 96 MB of them at most (but always more than fit on a screen): the longest unseen goes
-        local n, bytes, old, at = 0, 0, nil, nil
-        for k, q in pairs(posters) do
-          if q.addr then
-            n, bytes = n + 1, bytes + q.w * q.h * 4
-            if not old or q.use < old.use then old, at = q, k end
-          end
-        end
-        if n > 80 and bytes > 96 * 1024 * 1024 then
-          posters[at] = nil
-          let_go(old.path, old.at, old.w, old.h)
-        end
-      elseif not (p and p.addr and p.at == t) then
-        let_go(path, t, w, h) -- nobody wants it any more
+  -- how close to a sheet's edge the list may come: one starting above the sheet isn't on it at all,
+  -- so never less than a poster
+  local function near(o) return math.max(o.h / 8, o.ch + 2) end
+  local function ask(o, q)
+    local reach = math.max(o.h / 2, near(o) * 2)
+    local from = math.max(0, math.floor((o.scroll - reach) * q))
+    local to = math.ceil(math.min(o.total, o.scroll + o.h + reach) * q)
+    if to <= from then return end
+    local now, later = {}, {} -- the ones on screen are made first
+    for _, it in ipairs(o.list(from / q, to / q)) do
+      local y = r(it.y * q) - from
+      if y >= 0 and not it.path:find('\n', 1, true) then
+        local seen = it.y + o.ch > o.scroll and it.y < o.scroll + o.h
+        local l = seen and now or later
+        l[#l + 1] = it.t .. '\t' .. r(it.x * q) .. '\t' .. y .. '\t' .. it.path
       end
     end
-    if mine then request_render() end
+    for _, l in ipairs(later) do now[#now + 1] = l end
+    sheets = sheets + 1
+    coming = { id = sheets, key = o.key, from = from, rows = to - from, w = math.ceil(o.w * q), rev = 0 }
+    stale = false
+    host('doga-sheet', tostring(sheets), tostring(coming.w), tostring(coming.rows), tostring(o.pw), tostring(o.ph), table.concat(now, '\n'))
+  end
+  mp.register_script_message('doga-sheet-ready', function(id, addr)
+    if not coming or tostring(coming.id) ~= id then return end
+    free(sheet)
+    sheet, coming = coming, nil
+    sheet.addr = addr
+    request_render()
+  end)
+  mp.register_script_message('doga-sheet-more', function(id)
+    if sheet and tostring(sheet.id) == id then sheet.rev = sheet.rev + 1; request_render()
+    elseif coming and tostring(coming.id) == id then coming.rev = coming.rev + 1 end
   end)
 
   -- small-caps link in the toolbar, right edge at rx; returns its left edge
@@ -2782,7 +2785,6 @@ do
     CW.scroll = math.max(0, math.min(CW.scroll, math.max(0, n * rh - lh)))
     local clip = string.format('\\clip(%d,%d,%d,%d)', r(x0), r(ly), r(st.w), r(ly + lh))
     local bw, bh = r(PW * s / 2) * 2, r(PH * s / 2) * 2
-    local want = {}
     local first = math.max(1, math.floor(CW.scroll / rh))
     local last = math.min(n, math.ceil((CW.scroll + lh) / rh) + 1)
     for i = first, last do
@@ -2808,43 +2810,81 @@ do
           { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = clip })
         txt(tx, y + 56 * s, short_time(dur - pos) .. ' left', { size = 12, color = T.muted, extra = clip })
         zone('cw-row', x0, vy0, pw, vy1 - vy0, { path = e.path })
-        local p = CW.poster(e.path, pos, bw, bh, cur)
-        if p then
-          local cut0 = math.max(0, r(ly) - py)
-          local vh = math.min(bh, r(ly + lh) - py) - cut0
-          if vh > 0 then want[#want + 1] = { addr = p.addr, w = bw, x = px, y = py + cut0, top = cut0, vh = vh } end
-        end
+        CW.moment(e.path, pos, cur)
       end
     end
-    CW.want = want
+    if n == 0 then return end
+    if items ~= CW.keyed then -- the list is rebuilt with every save: what counts is what is in it
+      local k = {}
+      for i, e in ipairs(items) do k[i] = e.path end
+      CW.keyed, CW.key = items, table.concat(k, '\n')
+    end
+    CW.sheet({ key = CW.key, x = r(x0 + 16 * s), w = bw, y = r(ly), h = lh, scroll = CW.scroll, total = n * rh,
+      cw = bw, ch = bh, pw = bw, ph = bh, list = function(from, to)
+        local l = {}
+        for i = math.max(1, math.floor(from / rh)), math.min(n, math.ceil(to / rh)) do
+          local e = items[i]
+          l[#l + 1] = { path = e.path, t = CW.moment(e.path, e.pos, e.path == st.path), x = 0, y = (i - 1) * rh + 7 * s }
+        end
+        return l
+      end })
   end
 
-  -- After each render: posters are bitmaps over the drawing, so the ones a menu or Settings
-  -- would cover are taken down, and ids no longer needed are freed.
+  -- With each render: the sheet is a bitmap over the drawing, so it is taken down for Settings
+  -- and shown in pieces around an open menu.
   function CW.sync()
-    local want = CW.want
+    local o = CW.want
     CW.want = nil
-    local used = {}
-    if want and not st.settings then
-      for k, p in ipairs(want) do
-        if k > IDS then break end
-        local covered = false
-        for _, c in ipairs(st.cm_rects or {}) do
-          if p.x < c[1] + c[3] and p.x + p.w > c[1] and p.y < c[2] + c[4] and p.y + p.vh > c[2] then covered = true end
+    local pieces = {}
+    if not o then
+      free(sheet); free(coming)
+      sheet, coming = nil, nil
+    else
+      local q = o.pw / o.cw
+      if sheet and sheet.key ~= o.key then free(sheet); sheet = nil end
+      if coming and coming.key ~= o.key then free(coming); coming = nil end
+      if not coming then
+        local ok = sheet and not stale
+          and sheet.from <= math.max(0, (o.scroll - near(o)) * q)
+          and sheet.from + sheet.rows >= math.min(o.total, o.scroll + o.h + near(o)) * q
+        if not ok then ask(o, q) end
+      end
+      if sheet and not st.settings then
+        local top = math.max(0, math.ceil(o.scroll * q) - sheet.from) -- the sheet's first row in view
+        local y = o.y + r((top + sheet.from) / q - o.scroll)
+        local n = math.min(sheet.rows - top, math.floor((o.y + o.h - y) * q))
+        local function piece(x0, y0, x1, y1) -- in the sheet's pixels, rows counted from the first in view
+          x0, y0, x1, y1 = math.max(0, x0), math.max(0, y0), math.min(sheet.w, x1), math.min(n, y1)
+          if x1 <= x0 or y1 <= y0 then return end
+          local dx, dy = r(x0 / q), r(y0 / q)
+          pieces[#pieces + 1] = { r(o.x) + dx, r(y) + dy, '&' .. sheet.addr, ((top + y0) * sheet.w + x0) * 4, 'bgra',
+            x1 - x0, y1 - y0, sheet.w * 4, math.max(1, r(x1 / q) - dx), math.max(1, r(y1 / q) - dy) }
         end
-        if not covered then
-          local id = ID0 + k - 1
-          local sig = p.addr .. '@' .. p.x .. ',' .. p.y .. ',' .. p.top .. ',' .. p.vh
-          used[id] = true
-          if shown[id] ~= sig then
-            mp.command_native({ 'overlay-add', id, p.x, p.y, '&' .. p.addr, p.top * p.w * 4, 'bgra', p.w, p.vh, p.w * 4 })
-            shown[id] = sig
-          end
+        local m -- the open menu, with its submenu
+        for _, c in ipairs(st.cm_rects or {}) do
+          m = m or { c[1], c[2], c[1] + c[3], c[2] + c[4] }
+          m = { math.min(m[1], c[1]), math.min(m[2], c[2]), math.max(m[3], c[1] + c[3]), math.max(m[4], c[2] + c[4]) }
+        end
+        if m then
+          local x0, y0 = math.floor((m[1] - o.x) * q), math.max(0, math.floor((m[2] - y) * q))
+          local x1, y1 = math.ceil((m[3] - o.x) * q), math.max(0, math.ceil((m[4] - y) * q))
+          piece(0, 0, sheet.w, y0)
+          piece(0, y0, x0, y1)
+          piece(x1, y0, sheet.w, y1)
+          piece(0, y1, sheet.w, n)
+        else
+          piece(0, 0, sheet.w, n)
         end
       end
     end
-    for id in pairs(shown) do
-      if not used[id] then mp.command_native({ 'overlay-remove', id }); shown[id] = nil end
+    for k = 1, 4 do
+      local id, p = ID0 + k - 1, pieces[k]
+      local sig = p and (sheet.id .. '.' .. sheet.rev .. ':' .. table.concat(p, ',')) or nil
+      if sig ~= shown[id] then
+        if p then mp.command_native({ 'overlay-add', id, (table.unpack or unpack)(p) })
+        else mp.command_native({ 'overlay-remove', id }) end
+        shown[id] = sig
+      end
     end
   end
 end
@@ -2874,6 +2914,7 @@ end
 
   local function load_found()
     found, memo, groups = {}, {}, nil
+    L.gen = (L.gen or 0) + 1
     local d = read_json(lib_path)
     for _, e in ipairs(type(d) == 'table' and type(d.roots) == 'table' and d.roots or {}) do
       if type(e) == 'table' and e.path and type(e.files) == 'table' then found[e.path] = e end
@@ -2993,9 +3034,8 @@ end
     dirs[#dirs + 1] = { path = path, name = name }
     write_json(dirs_path, dirs)
   end
-  mp.register_script_message('doga-lib-picked', function(path) -- Windows' folder dialog
-    if not path or path == '' then return end
-    add(path, basename(path))
+  mp.register_script_message('doga-lib-picked', function(...) -- from the Explorer window
+    for _, path in ipairs({ ... }) do add(path, basename(path)) end
     L.stack = {}
     L.scan(); render()
   end)
@@ -3006,7 +3046,7 @@ end
       { sep = true },
       { label = 'Remove', fn = function()
         for i = #dirs, 1, -1 do if dirs[i].path == it.path then table.remove(dirs, i) end end
-        groups = nil
+        groups, L.gen = nil, L.gen + 1
         write_json(dirs_path, dirs)
         L.scan()
       end },
@@ -3150,13 +3190,16 @@ end
     me.timer = mp.add_timeout(PREVIEW_WAIT, function()
       if pv ~= me then return end
       me.timer = nil
-      host('doga-preview', me.path, tostring(me.t), tostring(me.w), tostring(me.h), tostring(me.n))
+      host('doga-preview', me.path, tostring(me.t), tostring(me.pw), tostring(me.ph), tostring(me.n))
     end)
   end
   mp.register_script_message('doga-preview-frame', function(n, addr)
     if not pv or pv.timer or tonumber(n) ~= pv.n then return end
     pv.up = true
-    mp.command_native({ 'overlay-add', PREVIEW_ID, pv.x, pv.y, '&' .. addr, pv.top * pv.w * 4, 'bgra', pv.w, pv.vh, pv.w * 4 })
+    local q = pv.pw / pv.w
+    local top = math.min(pv.ph - 1, math.ceil(pv.top * q))
+    mp.command_native({ 'overlay-add', PREVIEW_ID, pv.x, pv.y, '&' .. addr, top * pv.pw * 4, 'bgra',
+      pv.pw, math.max(1, math.min(pv.ph - top, r(pv.vh * q))), pv.pw * 4, pv.w, pv.vh })
     host('doga-preview-next', n)
   end)
   -- Android: the app left the screen
@@ -3180,16 +3223,7 @@ end
     stroke(poly({ x + 5 * k, y + 12.5 * k, x + 9.5 * k, y + 17 * k, x + 19 * k, y + 7.5 * k, x + 9.5 * k, y + 17 * k }), T.muted, 1.75 * k, 0, clip)
   end
 
-  -- everything below the header. a = { x0, w, y, h, clip, resting, want }
-  local function poster(a, path, t, x, y, w, h, cur)
-    local top = math.max(0, r(a.y) - y)
-    local vh = math.min(h, r(a.y + a.h) - y) - top
-    if vh <= 0 then return nil end
-    local p = CW.poster(path, t, w, h, cur, not a.resting)
-    if p then a.want[#a.want + 1] = { addr = p.addr, w = w, x = x, y = y + top, top = top, vh = vh } end
-    return { path = path, t = p and p.at or t, w = w, h = h, x = x, y = y + top, top = top, vh = vh }
-  end
-
+  -- everything below the header is drawn into a = { x0, w, y, h, clip, resting }
   -- Library: big pictures. Returns the height of it all.
   local function draw_cards(a)
     local s = st.s
@@ -3200,6 +3234,9 @@ end
     if a.w < 600 * s then g = 10 * s end
     local w = math.min(1024, math.floor((a.w - 2 * pad - (cols - 1) * g) / cols / 2) * 2)
     local h = r(w * 9 / 32) * 2
+    -- a phone's pixels are tiny: pictures at up to 480 across look the same and scroll lighter
+    local pw, ph = w, h
+    if OPT.android and w > 480 then pw, ph = 480, 270 end
     local rh, head = h + 68 * s, 44 * s
     local total = 0
     local tops = {}
@@ -3243,12 +3280,35 @@ end
             local tw = w - (seen and 24 or 0) * s
             txt(x, y + h + 20 * s, fit(clean_title(it.path), tw, 14 * s), { size = 14, weight = 500, color = seen and T.muted or T.ink, extra = a.clip })
             txt(x, y + h + 40 * s, fit(meta, w, 12 * s, true), { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = a.clip })
-            local c = poster(a, it.path, t, x, y, w, h, cur)
-            if hov and a.resting then L.card = c end
+            t = CW.moment(it.path, t, cur)
+            if hov and a.resting then
+              local top = math.max(0, r(a.y) - y)
+              local vh = math.min(h, r(a.y + a.h) - y) - top
+              if vh > 0 then L.card = { path = it.path, t = t, w = w, h = h, pw = pw, ph = ph, x = x, y = y + top, top = top, vh = vh } end
+            end
           end
         end
       end
     end
+    local x0 = r(a.x0 + pad)
+    CW.sheet({ key = 'cards' .. L.gen, x = x0, w = cols * (w + g) - g, y = r(a.y), h = a.h, scroll = L.scroll, total = total,
+      cw = w, ch = h, pw = pw, ph = ph, list = function(from, to)
+        local l = {}
+        for i, grp in ipairs(groups) do
+          local top = tops[i] + head
+          if top > to then break end
+          local n = math.ceil(#grp.files / cols)
+          if top + n * rh > from then
+            local k0 = math.max(0, math.floor((from - top) / rh)) * cols + 1
+            for k = k0, math.min(#grp.files, (math.floor((to - top) / rh) + 1) * cols) do
+              local path = grp.files[k].path
+              local cur, _, _, _, t = state(path)
+              l[#l + 1] = { path = path, t = CW.moment(path, t, cur), x = (k - 1) % cols * (w + g), y = top + math.floor((k - 1) / cols) * rh }
+            end
+          end
+        end
+        return l
+      end })
     return total
   end
 
@@ -3262,6 +3322,7 @@ end
     local total = math.ceil(#items / cols) * rh + tail
     L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
     local bw, bh = r(PW * s / 2) * 2, r(PH * s / 2) * 2
+    local pics = false
     local first = math.floor(L.scroll / rh) * cols + 1
     local last = math.min(#items, math.ceil((L.scroll + a.h) / rh) * cols)
     for i = first, last do
@@ -3284,7 +3345,8 @@ end
           if seen then tick(tr - 18 * s, y + 27 * s, a.clip); tr = tr - 28 * s end
           txt(tx, y + 26 * s, fit(clean_title(it.path), tr - tx, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = a.clip })
           txt(tx, y + 47 * s, meta, { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = a.clip })
-          poster(a, it.path, t, px, py, bw, bh, cur)
+          CW.moment(it.path, t, cur)
+          pics = true
         else
           fill(cut(px, py, bw, bh, 6 * s), T.surface1, 0, a.clip)
           local ix, iy = px + bw / 2 - 12 * s, py + bh / 2 - 12 * s
@@ -3307,6 +3369,21 @@ end
           if meta then txt(tx, y + 47 * s, fit(meta, tr - tx, 12 * s), { size = 12, color = T.muted, extra = a.clip }) end
         end
       end
+    end
+    if pics then
+      local at = L.stack[#L.stack]
+      CW.sheet({ key = 'list' .. L.gen .. at.dir, x = r(x0 + 16 * s), w = (cols - 1) * r(rw) + bw, y = r(a.y), h = a.h, scroll = L.scroll, total = total,
+        cw = bw, ch = bh, pw = bw, ph = bh, list = function(from, to)
+          local l = {}
+          for i = math.max(0, math.floor(from / rh)) * cols + 1, math.min(#items, math.ceil(to / rh) * cols) do
+            local it = items[i]
+            if it.kind == 'file' then
+              local cur, _, _, _, t = state(it.path)
+              l[#l + 1] = { path = it.path, t = CW.moment(it.path, t, cur), x = (i - 1) % cols * rw, y = math.floor((i - 1) / cols) * rh + 7 * s }
+            end
+          end
+          return l
+        end })
     end
     return total, x0, cw
   end
@@ -3395,12 +3472,12 @@ end
       y = y + 80 * s
     end
 
-    -- frames are asked for once the list rests, not for everything that flies past
+    -- nothing starts to play under the pointer while the list moves
     local resting = mp.get_time() - L.moved > 0.15
     if not resting and not L.timer then
       L.timer = mp.add_timeout(0.2, function() L.timer = nil; if L.on then render() end end)
     end
-    local a = { x0 = 0, w = W, y = y, h = H - y, resting = resting, want = {},
+    local a = { x0 = 0, w = W, y = y, h = H - y, resting = resting,
       clip = string.format('\\clip(%d,%d,%d,%d)', 0, r(y), r(W), r(H)) }
     local total
     if not pick and L.tab == 'library' then
@@ -3421,7 +3498,6 @@ end
         note(x0 + 16 * s, ny, cw - 32 * s, 'Some videos missing? Android hides a few kinds.', 'lib-files', 'Allow all files')
       end
     end
-    CW.want = a.want
     if total > a.h then -- thin scroll indicator
       local sh = math.max(24 * s, a.h * a.h / total)
       fill(rect(W - 5 * s, y + (a.h - sh) * L.scroll / (total - a.h), 3 * s, sh), T.lineStrong)
@@ -3629,19 +3705,28 @@ mp.add_key_binding(nil, 'vol-down', function() change_volume(-5) end, { repeatab
 -- Touch: a vertical swipe scrolls what is under the finger by the distance it moved (pixels).
 -- Over the picture it does nothing (no hidden volume gesture).
 -- A flick keeps going by itself; it is told to stop once there is nothing left to scroll.
-mp.register_script_message('doga-scroll', function(dy, flick)
-  dy = tonumber(dy) or 0
+-- Steps that arrive while a redraw is running are added up, so the list never lags behind the
+-- finger working through them one by one.
+do
+  local sum, flicked, timer = 0, false, nil
   local function at() return (st.settings and st.settings.scroll or 0) + st.L.scroll + CW.scroll + st.scroll end
-  local was = at()
-  local function stop() if flick then mp.commandv('script-message-to', 'main', 'doga-scroll-end') end end
-  if st.settings then st.settings.scroll = (st.settings.scroll or 0) - dy
-  elseif st.L.on then st.L.by(-dy)
-  elseif in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - dy
-  elseif in_panel() then st.scroll = st.scroll - dy
-  else stop(); return end
-  render()
-  if at() == was then stop() end
-end)
+  local function apply()
+    local dy, flick, was = sum, flicked, at()
+    sum, flicked, timer = 0, false, nil
+    local function stop() if flick then mp.commandv('script-message-to', 'main', 'doga-scroll-end') end end
+    if st.settings then st.settings.scroll = (st.settings.scroll or 0) - dy
+    elseif st.L.on then st.L.by(-dy)
+    elseif in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - dy
+    elseif in_panel() then st.scroll = st.scroll - dy
+    else stop(); return end
+    render()
+    if dy ~= 0 and at() == was then stop() end
+  end
+  mp.register_script_message('doga-scroll', function(dy, flick)
+    sum, flicked = sum + (tonumber(dy) or 0), flicked or flick ~= nil
+    timer = timer or mp.add_timeout(0, apply) -- timers wait until no message is left
+  end)
+end
 mp.add_key_binding(nil, 'wheel-up', function()
   if st.cm and st.cm_step(hit(), 5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - 56 * st.s; render(); return end
