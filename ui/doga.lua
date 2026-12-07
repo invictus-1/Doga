@@ -110,6 +110,7 @@ local cfg = {
   recents = true,         -- list Continue and Recent on the start screen
   cw_backup = true,       -- Continue watching: Clear keeps a copy first (under Previous)
   cw_sort = 'recent',     -- Continue watching order: 'recent' | 'name' | 'left'
+  lib = {},               -- Library: sort, what is shown, closed folders (see "Library and Directories")
   keys = {},              -- hotkey overrides: action id → key ('' = unassigned)
 }
 
@@ -122,7 +123,7 @@ local function save_settings()
     volume_mode = cfg.volume_mode, audio_device = cfg.audio_device, keys = cfg.keys,
     audio_delay = cfg.audio_delay, display = cfg.display,
     series_tracks = cfg.series_tracks, ontop = cfg.ontop, recents = cfg.recents,
-    cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort,
+    cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
   })
 end
 
@@ -1712,17 +1713,58 @@ local function cm_place(x, y, w, h)
   return x, y
 end
 
+-- The rows of a menu that show: all of them, or as many as fit a window lower than the menu,
+-- from box.first on (the wheel or a swipe moves it). Returns first, last, height, space above.
+function st.cm_window(box, items)
+  local s = st.s
+  local h, room = cm_height(items), st.h - 8 * s
+  box.long = h > room
+  if not box.long then box.first = 1; return 1, #items, h, CM_PAD * s end
+  local pad = 16 * s
+  local function high(i) local it = items[i]; return (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) * s end
+  local max, sum = #items, 0 -- the furthest start that still fills the panel
+  while max > 1 and sum + high(max) + high(max - 1) <= room - 2 * pad do sum = sum + high(max); max = max - 1 end
+  box.first = math.max(1, math.min(box.first or 1, max))
+  local last = box.first
+  sum = high(last)
+  while last < #items and sum + high(last + 1) <= room - 2 * pad do last = last + 1; sum = sum + high(last) end
+  return box.first, last, room, pad
+end
+-- the wheel (rows) or a swipe (px) with a menu open; false if the menu leaves it to what is below
+function st.cm_scroll(rows, px)
+  local cm = st.cm
+  if not cm then return false end
+  local b = cm.sub and st.cm_rects and st.cm_rects[2]
+  local over = b and st.mx >= b[1] and st.mx < b[1] + b[3] and st.my >= b[2] and st.my < b[2] + b[4]
+  local box = cm.sub and cm.sub.long and (over or not cm.long) and cm.sub or cm
+  if px then
+    box.acc = (box.acc or 0) + px / (CM_ROW * st.s)
+    rows = box.acc < 0 and math.ceil(box.acc) or math.floor(box.acc)
+    box.acc = box.acc - rows
+  end
+  if box.long then
+    if rows ~= 0 and box == cm then cm.sub = nil end
+    box.first = (box.first or 1) + rows
+  end
+  return box.long or st.L.on
+end
+
 -- draws one panel; returns the row geometry so hover can open submenus
 local function cm_panel(items, x, y, w, level)
   local s = st.s
-  local h = cm_height(items)
+  local first, last, h, pad = st.cm_window(level == 1 and st.cm or st.cm.sub, items)
   fill(rect(x, y + 6 * s, w, h), '000000', 0x70, '\\blur14')
   fill(cut(x, y, w, h, 8 * s), T.surface1)
   stroke(cut(x, y, w, h, 8 * s), T.lineStrong, 1 * s)
   zone('cm', x, y, w, h)
   local rows = {}
-  local ry = y + CM_PAD * s
-  for i, it in ipairs(items) do
+  local ry = y + pad
+  for _, e in ipairs({ { first > 1, y + 9 * s, -1 }, { last < #items, y + h - 9 * s, 1 } }) do -- more that way
+    local mx, d = x + w / 2, 2.5 * s * e[3]
+    if e[1] then stroke(poly({ mx - 6 * s, e[2] - d, mx, e[2] + d, mx + 6 * s, e[2] - d, mx, e[2] + d }), T.accent, 1.5 * s) end
+  end
+  for i = first, last do
+    local it = items[i]
     local rh = (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) * s
     if it.sep then
       fill(rect(x + 10 * s, ry + rh / 2, w - 20 * s, 1 * s), T.line)
@@ -1773,11 +1815,12 @@ local function draw_context_menu()
   local cm = st.cm
   local s = st.s
   local w = CM_W * s
-  local h = cm_height(cm.items)
+  local first, last, h, pad = st.cm_window(cm, cm.items)
   local x, y = cm_place(cm.x, cm.y, w, h)
   -- hover on a main row decides the open submenu (on a touch screen a tap does: there is no hover)
-  local ry = y + CM_PAD * s
-  for i, it in ipairs(OPT.android and {} or cm.items) do
+  local ry = y + pad
+  for i = first, OPT.android and 0 or last do
+    local it = cm.items[i]
     local rh = (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) * s
     if not it.sep and not it.header and within(x, ry, w, rh) then
       if it.sub and not it.disabled then
@@ -1792,7 +1835,7 @@ local function draw_context_menu()
   st.cm_rects = { { x, y, w, h } }
   if cm.sub then
     local sw = CM_SUB_W * s
-    local sh = cm_height(cm.sub.items)
+    local _, _, sh = st.cm_window(cm.sub, cm.sub.items)
     local sx = x + w - 4 * s
     if sx + sw > st.w - 4 * s then sx = x - sw + 4 * s end
     local sx2, sy = cm_place(sx, cm.sub.y - CM_PAD * s, sw, sh)
@@ -1813,6 +1856,8 @@ local function cm_activate(z)
   if it.fn then it.fn() end
   if it.keep and cm.sub then
     cm.sub.items = cm.sub.build()
+  elseif it.keep and cm.build then
+    cm.items = cm.build()
   else
     st.cm = nil
   end
@@ -2463,7 +2508,7 @@ local function remember()
   if st.mix and st.mix.path == g.path then entry.mix, entry.mix_aid = st.mix.vols, st.mix.prev end
   for i = #recent, 1, -1 do if recent[i].path == g.path then table.remove(recent, i) end end
   table.insert(recent, 1, entry)
-  while #recent > 200 do table.remove(recent) end -- the start screen lists five; the rest feed the watched marks
+  while #recent > 1000 do table.remove(recent) end -- the start screen lists five; the rest feed the watched marks
   write_json(recent_path, recent)
 end
 
@@ -2555,6 +2600,8 @@ do
   local function name_key(path)
     return (clean_title(path):lower():gsub('%d+', function(d) return #d < 12 and (('0'):rep(12 - #d) .. d) or d end))
   end
+
+  CW.name_key = name_key
 
   local memo = {}
   function CW.list()
@@ -2893,7 +2940,8 @@ end
 -- Library and Directories: the folders the user added, scanned for videos by the host
 -- (src/library.rs), as a page over the whole window with two tabs. Library shows every video as
 -- a big picture, folder by folder; the one under the pointer (on a phone: held) plays there,
--- silent (src/preview.rs). Directories lists the folders themselves, to add, remove and look
+-- silent (src/preview.rs). A folder closes and opens at its heading, and the bar on top sorts and
+-- narrows down what is listed. Directories lists the folders themselves, to add, remove and look
 -- through one by one. Nothing is scanned until a folder is added, and removing one only takes it
 -- off the list.
 -- (A function of its own: this file is at Lua's limit of 200 locals.)
@@ -2912,9 +2960,11 @@ end
   local function host(...) mp.commandv('script-message-to', 'main', ...) end
   local function count(n) return n == 1 and '1 video' or (n .. ' videos') end
 
+  -- what the Library lists has changed: work it out again at the next draw
+  local function regroup() groups, L.gen = nil, (L.gen or 0) + 1 end
   local function load_found()
-    found, memo, groups = {}, {}, nil
-    L.gen = (L.gen or 0) + 1
+    found, memo = {}, {}
+    regroup()
     local d = read_json(lib_path)
     for _, e in ipairs(type(d) == 'table' and type(d.roots) == 'table' and d.roots or {}) do
       if type(e) == 'table' and e.path and type(e.files) == 'table' then found[e.path] = e end
@@ -2960,6 +3010,7 @@ end
     load()
     st.cm, st.menu, st.drag = nil, nil, nil
     L.show(tab)
+    regroup() -- videos were watched since
     L.on = true
     if OPT.android then host('doga-lib-query') end
     if #dirs > 0 and not L.scanned then L.scan() end -- once per launch; after that, Scan does it
@@ -3002,27 +3053,138 @@ end
     L.stack[#L.stack + 1] = { root = root, dir = dir, name = name, back = L.scroll }
     L.scroll = 0
   end
-  -- Library: every folder with videos of its own, in order; a video in two added folders once
+  ------------------------------------------------------------------ what the Library lists
+  local SORTS = { { 'folder', 'Folder' }, { 'name', 'Name' }, { 'new', 'Newest' }, { 'last', 'Last watched' } }
+  local STATUS = { { 'new', 'Not started' }, { 'part', 'Started' }, { 'seen', 'Watched' } }
+  -- The choices, kept in the settings: sort; dirs, types and status as sets of what to show (an
+  -- empty one shows all); closed, the folders closed at their heading.
+  -- (An empty table read from JSON stays a list for good and would lose its names when saved, so
+  -- empty ones are made anew.)
+  local function opt()
+    if next(cfg.lib) == nil then cfg.lib = {} end
+    local o = cfg.lib
+    for _, k in ipairs({ 'dirs', 'types', 'status', 'closed' }) do
+      if type(o[k]) ~= 'table' or next(o[k]) == nil then o[k] = {} end
+    end
+    for _, e in ipairs(SORTS) do if o.sort == e[1] then return o end end
+    o.sort = 'folder'
+    return o
+  end
+  local function progress(path)
+    local rec = recent_for(path)
+    if not rec then return 'new' end
+    return rec.watched and 'seen' or (rec.pos or 0) > 5 and (rec.dur or 0) > 0 and 'part' or 'new'
+  end
+  -- Every folder with videos of its own, in order, or sorted otherwise one group without a name.
+  -- A video in two added folders is listed once. n: listed, total: all there are. has: what can
+  -- be picked in each menu, { key, name, count }. sel: what is picked (only what still exists).
   local function all_groups()
     if groups then return groups end
-    groups = { n = 0 }
+    local o = opt()
+    groups = { n = 0, total = 0, has = { dirs = {}, types = {}, status = {} }, sel = {} }
+    local count_of = { types = {}, status = {} }
     local seen = {}
-    for _, d in ipairs(dirs) do
-      local g, gdir
-      for _, f in ipairs(found[d.path] and found[d.path].files or {}) do
+    local function ext(f) return (f:match('%.(%w+)$') or '?'):upper() end
+    for i, d in ipairs(dirs) do
+      local fs = found[d.path] and found[d.path].files or {}
+      groups.has.dirs[i] = { d.path, d.name or basename(d.path), #fs }
+      for _, f in ipairs(fs) do
         if not seen[f] then
           seen[f] = true
-          local dir = f:match(OPT.android and '^(.*)/' or '^(.*)\\') or ''
-          if dir ~= gdir then
-            g, gdir = { name = (dir == d.path or #dir < #d.path) and d.name or basename(dir), files = {} }, dir
-            groups[#groups + 1] = g
-          end
-          g.files[#g.files + 1] = { kind = 'file', path = f }
-          groups.n = groups.n + 1
+          groups.total = groups.total + 1
+          local e, p = ext(f), progress(f)
+          count_of.types[e] = (count_of.types[e] or 0) + 1
+          count_of.status[p] = (count_of.status[p] or 0) + 1
         end
       end
     end
+    for e, n in pairs(count_of.types) do table.insert(groups.has.types, { e, e, n }) end
+    table.sort(groups.has.types, function(a, b) return a[3] > b[3] or a[3] == b[3] and a[1] < b[1] end)
+    for i, e in ipairs(STATUS) do groups.has.status[i] = { e[1], e[2], count_of.status[e[1]] or 0 } end
+    for k, list in pairs(groups.has) do
+      local names
+      for _, e in ipairs(list) do if o[k][e[1]] then names = names or {}; names[#names + 1] = e[2] end end
+      groups.sel[k] = names
+    end
+    local sel = groups.sel
+    seen = {}
+    local flat = o.sort ~= 'folder' and { files = {} } or nil
+    for _, d in ipairs(dirs) do
+      local g, gdir
+      local fd = found[d.path] or {}
+      for k, f in ipairs((not sel.dirs or o.dirs[d.path]) and fd.files or {}) do
+        if not seen[f] and (not sel.types or o.types[ext(f)]) and (not sel.status or o.status[progress(f)]) then
+          seen[f] = true
+          local dir = f:match(OPT.android and '^(.*)/' or '^(.*)\\') or ''
+          if dir ~= gdir then
+            g, gdir = { name = (dir == d.path or #dir < #d.path) and d.name or basename(dir), dir = dir, closed = o.closed[dir], files = {} }, dir
+            if not flat then groups[#groups + 1] = g end
+          end
+          groups.n = groups.n + 1
+          local to = flat or g
+          to.files[#to.files + 1] = { kind = 'file', path = f, i = groups.n, dir = flat and g.name, t = type(fd.times) == 'table' and fd.times[k] or 0 }
+        end
+      end
+    end
+    if flat and groups.n > 0 then
+      groups[1] = flat
+      if o.sort ~= 'new' then
+        local at = {} -- the recent files are newest first
+        if o.sort == 'last' then for i = #recent, 1, -1 do if recent[i].path then at[recent[i].path] = i end end end
+        for _, it in ipairs(flat.files) do it.key = o.sort == 'name' and CW.name_key(it.path) or at[it.path] or math.huge end
+      end
+      table.sort(flat.files, function(a, b)
+        if a.key ~= b.key then return a.key < b.key end
+        if not a.key and a.t ~= b.t then return a.t > b.t end
+        return a.i < b.i
+      end)
+    end
     return groups
+  end
+  local function chosen() L.scroll = 0; regroup(); save_settings() end
+  function L.show_all()
+    local o = opt()
+    o.dirs, o.types, o.status = {}, {}, {}
+    chosen()
+  end
+  local function close_all(v)
+    local o = opt()
+    if not v then o.closed = {} end
+    for _, g in ipairs(v and all_groups() or {}) do o.closed[g.dir] = true end
+    chosen()
+  end
+  -- the menus of the bar; all but Sort stay open, to pick several
+  function L.menu(kind, z)
+    local function build()
+      local o, items = opt(), {}
+      if kind == 'sort' then
+        items[1] = { header = 'SORT BY' }
+        for _, e in ipairs(SORTS) do
+          items[#items + 1] = { label = e[2], radio = true, on = o.sort == e[1], fn = function() o.sort = e[1]; chosen() end }
+        end
+        return items
+      end
+      local has, sel = all_groups().has[kind], groups.sel[kind]
+      items[1] = { label = kind == 'dirs' and 'All directories' or kind == 'types' and 'All types' or 'All videos',
+        radio = true, on = not sel, keep = true, fn = function() o[kind] = {}; chosen() end }
+      items[2] = { sep = true }
+      for _, e in ipairs(has) do
+        items[#items + 1] = { label = e[2], value = tostring(e[3]), check = o[kind][e[1]] or false, keep = true, fn = function()
+          o[kind][e[1]] = not o[kind][e[1]] or nil
+          local all = true
+          for _, x in ipairs(has) do all = all and o[kind][x[1]] end
+          if all then o[kind] = {} end -- every one picked is the same as none
+          chosen()
+        end }
+      end
+      if kind == 'dirs' and o.sort == 'folder' then
+        items[#items + 1] = { sep = true }
+        items[#items + 1] = { label = 'Close all folders', fn = function() close_all(true) end }
+        items[#items + 1] = { label = 'Open all folders', fn = function() close_all(false) end }
+      end
+      return items
+    end
+    st.cm = { x = z.data.x, y = z.y + z.h, lib = kind, items = build(), build = build }
   end
 
   local function add(path, name)
@@ -3046,7 +3208,8 @@ end
       { sep = true },
       { label = 'Remove', fn = function()
         for i = #dirs, 1, -1 do if dirs[i].path == it.path then table.remove(dirs, i) end end
-        groups, L.gen = nil, L.gen + 1
+        opt().dirs[it.path] = nil
+        regroup()
         write_json(dirs_path, dirs)
         L.scan()
       end },
@@ -3116,6 +3279,15 @@ end
       add(L.pick.path, L.pick.name)
       L.pick, L.stack, L.scroll = nil, {}, 0
       L.scan()
+    end,
+    ['lib-menu'] = function(z) L.menu(z.data.kind, z) end,
+    ['lib-reset'] = function() L.show_all() end,
+    ['lib-group'] = function(z)
+      local g = z.data.g
+      g.closed = not g.closed or nil
+      opt().closed[g.dir] = g.closed
+      L.gen = L.gen + 1
+      save_settings()
     end,
     ['lib-allow'] = function() allowed(L.scan) end,
     ['lib-files'] = function() host('doga-files-access') end,
@@ -3223,6 +3395,43 @@ end
     stroke(poly({ x + 5 * k, y + 12.5 * k, x + 9.5 * k, y + 17 * k, x + 19 * k, y + 7.5 * k, x + 9.5 * k, y + 17 * k }), T.muted, 1.75 * k, 0, clip)
   end
 
+  -- The Library's bar: a button per menu, in the accent colour where it narrows the list down. A
+  -- wide window spells out what is picked.
+  local function draw_bar(y, h)
+    local s, W = st.s, st.w
+    local narrow = W < 600 * s
+    local o, sel = opt(), all_groups().sel
+    local pad, gap, bh = (narrow and 9 or 12) * s, (narrow and 6 or 8) * s, 30 * s
+    local x, by = (narrow and 12 or 24) * s, y + (h - 30 * s) / 2
+    local sort
+    for _, e in ipairs(SORTS) do if e[1] == o.sort then sort = e[2] end end
+    local any = false
+    for _, b in ipairs({ { 'sort', 'Sort' }, { 'dirs', 'Directories' }, { 'types', 'Type' }, { 'status', 'Status' } }) do
+      local kind, label, p = b[1], b[2], sel[b[1]]
+      any = any or p ~= nil
+      if not narrow then label = kind == 'sort' and 'Sort: ' .. sort or p and fit(table.concat(p, ', '), 170 * s, 13 * s) or label end
+      local tw = text_w(label, 13 * s)
+      local w = tw + 2 * pad + 13 * s
+      local on = p or kind == 'sort' and o.sort ~= 'folder'
+      local hot = (not st.cm and within(x, y, w, h)) or (st.cm and st.cm.lib == kind)
+      fill(cut(x, by, w, bh, 4 * s), hot and T.surface2 or T.surface1)
+      stroke(cut(x, by, w, bh, 4 * s), on and T.accent or hot and T.lineStrong or T.line, 1 * s)
+      txt(x + pad, by + bh / 2, label, { size = 13, weight = 500, color = on and T.accentBright or T.ink })
+      local cx, cy = x + w - pad - 2 * s, by + bh / 2
+      stroke(poly({ cx - 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s, cx + 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s }), on and T.accentBright or T.muted, 1.5 * s)
+      zone('lib-menu', x - gap / 2, y, w + gap, h, { kind = kind, x = x })
+      x = x + w + gap
+    end
+    if not any then return end
+    local label = not narrow and 'Show all' or nil
+    local w = label and text_w(label, 13 * s) + 32 * s or 28 * s
+    if x + w > W - 4 * s then return end -- each menu's first line does it too
+    local col = not st.cm and within(x, y, w, h) and T.ink or T.muted
+    icon('close', x + 4 * s, by + bh / 2 - 8 * s, 16 * s, col)
+    if label then txt(x + 26 * s, by + bh / 2, label, { size = 13, weight = 500, color = col }) end
+    zone('lib-reset', x - gap / 2, y, w + gap, h)
+  end
+
   -- everything below the header is drawn into a = { x0, w, y, h, clip, resting }
   -- Library: big pictures. Returns the height of it all.
   local function draw_cards(a)
@@ -3237,33 +3446,45 @@ end
     -- a phone's pixels are tiny: pictures at up to 480 across look the same and scroll lighter
     local pw, ph = w, h
     if OPT.android and w > 480 then pw, ph = 480, 270 end
-    local rh, head = h + 68 * s, 44 * s
+    local rh = h + 68 * s
+    local function head_of(grp) return (grp.name and 44 or 8) * s end
+    local function files_of(grp) return grp.closed and {} or grp.files end
     local total = 0
     local tops = {}
     for i, grp in ipairs(all_groups()) do
       tops[i] = total
-      total = total + head + math.ceil(#grp.files / cols) * rh
+      total = total + head_of(grp) + math.ceil(#files_of(grp) / cols) * rh
     end
     total = total + 16 * s
     L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
     for i, grp in ipairs(groups) do
       local gy = a.y + tops[i] - L.scroll
-      local n = math.ceil(#grp.files / cols)
+      local files, head = files_of(grp), head_of(grp)
+      local n = math.ceil(#files / cols)
       if gy >= a.y + a.h then break end
       if gy + head + n * rh > a.y then
-        local cnt = tostring(#grp.files)
-        local name = fit(grp.name, a.w - 2 * pad - 60 * s, 15 * s)
-        txt(a.x0 + pad, gy + 26 * s, name, { size = 15, weight = 600, extra = a.clip })
-        txt(a.x0 + pad + text_w(name, 15 * s) + 12 * s, gy + 26 * s, cnt, { size = 12, mono = true, weight = 500, color = T.muted, extra = a.clip })
+        local hy0, hy1 = math.max(gy, a.y), math.min(gy + head, a.y + a.h)
+        if grp.name and hy1 > hy0 then -- the heading, which closes and opens the folder
+          local hot = not st.cm and within(a.x0, hy0, a.w, hy1 - hy0)
+          local cx, cy, d = a.x0 + pad + 5 * s, gy + 26 * s, 4 * s
+          stroke(grp.closed and poly({ cx - d / 2, cy - d, cx + d / 2, cy, cx - d / 2, cy + d, cx + d / 2, cy })
+            or poly({ cx - d, cy - d / 2, cx, cy + d / 2, cx + d, cy - d / 2, cx, cy + d / 2 }), hot and T.accentBright or T.muted, 1.75 * s, 0, a.clip)
+          local nx = a.x0 + pad + 20 * s
+          local name = fit(grp.name, a.w - 2 * pad - 80 * s, 15 * s)
+          txt(nx, cy, name, { size = 15, weight = 600, color = grp.closed and not hot and T.muted or T.ink, extra = a.clip })
+          txt(nx + text_w(name, 15 * s) + 12 * s, cy, tostring(#grp.files), { size = 12, mono = true, weight = 500, color = T.muted, extra = a.clip })
+          zone('lib-group', a.x0, hy0, a.w, hy1 - hy0, { g = grp })
+        end
         local first = math.max(0, math.floor((a.y - gy - head) / rh))
         local last = math.min(n - 1, math.floor((a.y + a.h - gy - head) / rh))
-        for k = first * cols + 1, math.min(#grp.files, (last + 1) * cols) do
-          local it = grp.files[k]
+        for k = first * cols + 1, math.min(#files, (last + 1) * cols) do
+          local it = files[k]
           local x = r(a.x0 + pad + (k - 1) % cols * (w + g))
           local y = r(gy + head + math.floor((k - 1) / cols) * rh)
           local vy0, vy1 = math.max(y, a.y), math.min(y + rh - 8 * s, a.y + a.h)
           if vy1 > vy0 then
             local cur, seen, part, meta, t = state(it.path)
+            if it.dir then meta = meta .. ' · ' .. it.dir end -- no heading says where it is
             local hov = not st.cm and within(x, vy0, w, vy1 - vy0)
             if OPT.android then hov = L.held == it.path end
             if hov or cur then
@@ -3295,13 +3516,13 @@ end
       cw = w, ch = h, pw = pw, ph = ph, list = function(from, to)
         local l = {}
         for i, grp in ipairs(groups) do
-          local top = tops[i] + head
+          local top, files = tops[i] + head_of(grp), files_of(grp)
           if top > to then break end
-          local n = math.ceil(#grp.files / cols)
+          local n = math.ceil(#files / cols)
           if top + n * rh > from then
             local k0 = math.max(0, math.floor((from - top) / rh)) * cols + 1
-            for k = k0, math.min(#grp.files, (math.floor((to - top) / rh) + 1) * cols) do
-              local path = grp.files[k].path
+            for k = k0, math.min(#files, (math.floor((to - top) / rh) + 1) * cols) do
+              local path = files[k].path
               local cur, _, _, _, t = state(path)
               l[#l + 1] = { path = path, t = CW.moment(path, t, cur), x = (k - 1) % cols * (w + g), y = top + math.floor((k - 1) / cols) * rh }
             end
@@ -3415,7 +3636,9 @@ end
         local f = found[d.path]
         items[i] = { kind = 'root', name = d.name or basename(d.path), path = d.path, n = f and #f.files, gone = f and not f.ok }
       end
-      sub = #dirs > 0 and count(all_groups().n) or 'Your own folders, all in one place'
+      local g = all_groups()
+      sub = #dirs == 0 and 'Your own folders, all in one place'
+        or L.tab == 'library' and g.n < g.total and (g.n .. ' of ' .. count(g.total)) or count(g.total)
     end
     if L.scanning and not pick then sub = L.scanning > 0 and ('Scanning… ' .. L.scanning .. ' found') or 'Scanning…' end
 
@@ -3472,6 +3695,11 @@ end
       y = y + 80 * s
     end
 
+    if not pick and L.tab == 'library' and all_groups().total > 0 then
+      draw_bar(y - 4 * s, 44 * s)
+      y = y + 44 * s
+    end
+
     -- nothing starts to play under the pointer while the list moves
     local resting = mp.get_time() - L.moved > 0.15
     if not resting and not L.timer then
@@ -3482,7 +3710,8 @@ end
     local total
     if not pick and L.tab == 'library' then
       if all_groups().n == 0 then
-        if not L.scanning then txt(16 * s, y + 24 * s, fit('No videos found in your directories.', W - 32 * s, 14 * s), { size = 14, color = T.muted }) end
+        if groups.total > 0 then note(16 * s, y + 8 * s, W - 32 * s, 'No videos like that here.', 'lib-reset', 'Show all', true)
+        elseif not L.scanning then txt(16 * s, y + 24 * s, fit('No videos found in your directories.', W - 32 * s, 14 * s), { size = 14, color = T.muted }) end
         L.scroll = 0
         return
       end
@@ -3715,6 +3944,7 @@ do
     sum, flicked, timer = 0, false, nil
     local function stop() if flick then mp.commandv('script-message-to', 'main', 'doga-scroll-end') end end
     if st.settings then st.settings.scroll = (st.settings.scroll or 0) - dy
+    elseif st.cm and st.cm_scroll(0, -dy) then -- an open menu takes it
     elseif st.L.on then st.L.by(-dy)
     elseif in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - dy
     elseif in_panel() then st.scroll = st.scroll - dy
@@ -3728,14 +3958,14 @@ do
   end)
 end
 mp.add_key_binding(nil, 'wheel-up', function()
-  if st.cm and st.cm_step(hit(), 5) then render(); return end
+  if st.cm and (st.cm_step(hit(), 5) or st.cm_scroll(-2)) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - 56 * st.s; render(); return end
   if st.L.on then st.L.by(-96 * st.s); render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - CW.ROW * st.s; render()
   elseif in_panel() then st.scroll = st.scroll - ROW_H * st.s; render() else change_volume(5) end
 end, { repeatable = true })
 mp.add_key_binding(nil, 'wheel-down', function()
-  if st.cm and st.cm_step(hit(), -5) then render(); return end
+  if st.cm and (st.cm_step(hit(), -5) or st.cm_scroll(2)) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) + 56 * st.s; render(); return end
   if st.L.on then st.L.by(96 * st.s); render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll + CW.ROW * st.s; render()
@@ -4155,7 +4385,7 @@ do
     for k, v in pairs(cfg) do
       if s[k] ~= nil and type(s[k]) == type(v) then cfg[k] = s[k] end
     end
-    if type(cfg.keys) ~= 'table' then cfg.keys = {} end
+    if next(cfg.keys) == nil then cfg.keys = {} end -- one read as an empty list would lose its names when saved
     if cfg.volume_mode == 'remember' and s.volume then mp.set_property_number('volume', s.volume) end
   end
   apply_cfg()

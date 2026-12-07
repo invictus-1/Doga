@@ -2,12 +2,12 @@
 //!
 //! The UI script keeps the list of folders and asks for a scan (`doga-scan <folder>…`). It runs on
 //! its own thread and leaves the result in `<data>/library.json`, so the page is there at once the
-//! next time, then says `doga-lib-done`. Only names are read: no file is opened or changed.
+//! next time, then says `doga-lib-done`. Only names and dates are read: no file is opened or changed.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::host::json_str;
 use crate::mpv::Mpv;
@@ -33,8 +33,17 @@ fn source_code(p: &Path) -> bool {
     (ext == "ts" || ext == "mts") && std::fs::metadata(p).map(|m| m.len() < 512 * 1024).unwrap_or(false)
 }
 
-/// The subfolders and videos directly inside `dir`, each in natural order; None if it can't be read.
-fn list(dir: &Path) -> Option<(Vec<String>, Vec<String>)> {
+/// When a file came to be here, in unix seconds: made or last changed, whichever is later (a copy
+/// keeps its old date of change). 0 if unknown.
+fn since(e: &std::fs::DirEntry) -> u64 {
+    let Ok(m) = e.metadata() else { return 0 };
+    let secs = |t: std::io::Result<SystemTime>| t.ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    secs(m.modified()).max(secs(m.created()))
+}
+
+/// The subfolders and videos (with their dates) directly inside `dir`, each in natural order; None
+/// if it can't be read.
+fn list(dir: &Path) -> Option<(Vec<String>, Vec<(String, u64)>)> {
     let (mut dirs, mut files) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(dir).ok()?.filter_map(|e| e.ok()) {
         let Ok(kind) = e.file_type() else { continue };
@@ -48,18 +57,18 @@ fn list(dir: &Path) -> Option<(Vec<String>, Vec<String>)> {
             // linked files count, linked folders don't (they can lead in circles)
             let p = e.path();
             if (kind.is_file() || p.is_file()) && !source_code(&p) {
-                files.push(name);
+                files.push((name, since(&e)));
             }
         }
     }
     dirs.sort_by(|a, b| natural_cmp(a, b));
-    files.sort_by(|a, b| natural_cmp(a, b));
+    files.sort_by(|a, b| natural_cmp(&a.0, &b.0));
     Some((dirs, files))
 }
 
 /// Every video under `dir`: subfolders first, then the folder's own, the order the page lists them.
 /// `tick` is called per folder with the number found so far; false stops the walk.
-fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, tick: &mut dyn FnMut(usize) -> bool) -> bool {
+fn walk(dir: &Path, depth: usize, out: &mut Vec<(PathBuf, u64)>, tick: &mut dyn FnMut(usize) -> bool) -> bool {
     if depth > MAX_DEPTH {
         return true;
     }
@@ -72,11 +81,11 @@ fn walk(dir: &Path, depth: usize, out: &mut Vec<PathBuf>, tick: &mut dyn FnMut(u
             return false;
         }
     }
-    out.extend(files.into_iter().map(|f| dir.join(f)));
+    out.extend(files.into_iter().map(|(f, t)| (dir.join(f), t)));
     true
 }
 
-/// `{"roots":[{"path":…,"ok":true,"files":[…]},…]}`, or None when a newer scan took over.
+/// `{"roots":[{"path":…,"ok":true,"files":[…],"times":[…]},…]}`, or None when a newer scan took over.
 fn scan(roots: &[String], tick: &mut dyn FnMut(usize) -> bool) -> Option<String> {
     let mut j = String::from("{\"roots\":[");
     let mut before = 0;
@@ -96,9 +105,10 @@ fn scan(roots: &[String], tick: &mut dyn FnMut(usize) -> bool) -> Option<String>
             if k > 0 {
                 j.push(',');
             }
-            j += &json_str(&f.to_string_lossy());
+            j += &json_str(&f.0.to_string_lossy());
         }
-        j += "]}";
+        let times: Vec<String> = files.iter().map(|f| f.1.to_string()).collect();
+        j += &format!("],\"times\":[{}]}}", times.join(","));
     }
     j += "]}";
     Some(j)
@@ -160,7 +170,7 @@ mod tests {
     fn found(root: &Path) -> Vec<String> {
         let mut out = Vec::new();
         assert!(walk(root, 0, &mut out, &mut |_| true));
-        out.iter().map(|p| p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
+        out.iter().map(|p| p.0.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/")).collect()
     }
 
     #[test]
@@ -182,7 +192,9 @@ mod tests {
         let root = tree("json", &["a.mkv"]);
         let gone = root.join("gone").to_string_lossy().into_owned();
         let j = scan(&[root.to_string_lossy().into_owned(), gone], &mut |_| true).unwrap();
-        assert!(j.contains("\"ok\":true") && j.contains("a.mkv") && j.ends_with("\"ok\":false,\"files\":[]}]}"), "{j}");
+        assert!(j.contains("\"ok\":true") && j.contains("a.mkv") && j.ends_with("\"ok\":false,\"files\":[],\"times\":[]}]}"), "{j}");
+        let t: u64 = j.split("\"times\":[").nth(1).unwrap().split(']').next().unwrap().parse().unwrap();
+        assert!(t > 1_700_000_000, "{j}");
         assert_eq!(scan(&[root.to_string_lossy().into_owned()], &mut |_| false), None);
         let _ = std::fs::remove_dir_all(root);
     }
