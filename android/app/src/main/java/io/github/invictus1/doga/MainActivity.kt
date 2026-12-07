@@ -12,19 +12,25 @@ import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.Settings
+import android.view.Choreographer
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
+import android.widget.OverScroller
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
 
@@ -109,13 +115,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onResume() {
         super.onResume()
-        if (started) tellFiles() // back from Android's settings: file access may have changed
+        if (started) { // back from Android's settings: file access may have changed
+            tellFiles()
+            tellVideos()
+        }
     }
 
     override fun onStop() {
         super.onStop()
         // nobody is watching: pause (the position is saved on quit as usual)
-        if (started) Native.cmd("set", "pause", "yes")
+        if (started) {
+            Native.cmd("set", "pause", "yes")
+            Native.cmd("script-message-to", "doga", "doga-away")
+        }
         media?.foreground(false)
     }
 
@@ -129,6 +141,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             ev == "update-check" -> updater?.now()
             ev == "update-install" -> updater?.install()
             ev == "files-query" -> tellFiles()
+            ev == "lib-query" -> tellVideos()
+            ev == "lib-ask" -> askVideos()
+            ev == "scroll-end" -> fling.forceFinished(true)
             ev == "files-access" -> openFilesAccess()
             ev.startsWith("playing ") -> ev.split(" ", limit = 3).let { media?.playing(it[1] == "yes", it.getOrElse(2) { "" }) }
             ev.startsWith("url ") -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
@@ -163,7 +178,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     private var lastY = 0f
     private val slop by lazy { ViewConfiguration.get(this).scaledTouchSlop.toFloat() }
     private val longPress = Runnable {
-        if (t == T.PENDING) {
+        if (t == T.PENDING && !caught) {
             t = T.LONG
             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
         }
@@ -174,6 +189,39 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     // A finger is not a pointer that stays: once it lifts (and the click is in), nothing is hovered.
     private val pointerAway = Runnable { Native.cmd("mouse", "-1", "-1") }
 
+    // A flicked list runs on and slows down. The pointer stays over it until it stops; touching it
+    // stops it, and that touch opens nothing.
+    private val fling by lazy { OverScroller(this) }
+    private var flingY = 0
+    private var caught = false
+    private var speed: VelocityTracker? = null
+    private val flingStep = object : Choreographer.FrameCallback {
+        override fun doFrame(now: Long) {
+            if (t != T.NONE) return
+            if (!fling.computeScrollOffset()) {
+                main.post(pointerAway)
+                return
+            }
+            val dy = fling.currY - flingY
+            flingY = fling.currY
+            if (dy != 0) Native.cmd("script-message-to", "doga", "doga-scroll", dy.toString(), "flick")
+            Choreographer.getInstance().postFrameCallback(this)
+        }
+    }
+
+    /** True when the list was going fast enough to run on. */
+    private fun startFling(): Boolean {
+        val v = speed ?: return false
+        val c = ViewConfiguration.get(this)
+        v.computeCurrentVelocity(1000, c.scaledMaximumFlingVelocity.toFloat())
+        if (abs(v.yVelocity) < c.scaledMinimumFlingVelocity) return false
+        flingY = 0
+        fling.fling(0, 0, 0, v.yVelocity.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
+        Choreographer.getInstance().removeFrameCallback(flingStep)
+        Choreographer.getInstance().postFrameCallback(flingStep)
+        return true
+    }
+
     private fun scroll(y: Float) {
         val dy = (y - lastY).toInt()
         if (dy == 0) return
@@ -182,6 +230,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
     }
 
     private fun touch(e: MotionEvent) {
+        if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+            speed?.recycle()
+            speed = VelocityTracker.obtain()
+            caught = !fling.isFinished
+            fling.forceFinished(true)
+        }
+        speed?.addMovement(e)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 main.removeCallbacks(pointerAway)
@@ -217,8 +272,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             }
             MotionEvent.ACTION_UP -> {
                 main.removeCallbacks(longPress)
+                val running = t == T.SCROLL && startFling()
                 when (t) {
-                    T.PENDING -> {
+                    T.PENDING -> if (!caught) {
                         mouse(e.x, e.y)
                         Native.cmd("keydown", "MBTN_LEFT")
                         Native.cmd("keyup", "MBTN_LEFT")
@@ -231,7 +287,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                     else -> {}
                 }
                 t = T.NONE
-                main.postDelayed(pointerAway, 150)
+                if (!running) main.postDelayed(pointerAway, 150)
             }
             MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPress)
@@ -263,6 +319,40 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     private val pickRequest = 1
     private val permRequest = 2
+    private val videosRequest = 3
+
+    // ---- Library: may Dōga see the phone's videos, and where its storage is
+
+    private val videosPermission =
+        if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+
+    private fun seesVideos() = checkSelfPermission(videosPermission) == PackageManager.PERMISSION_GRANTED ||
+        (Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager())
+
+    private fun tellVideos() {
+        val list = JSONArray()
+        fun add(dir: File?, name: String) {
+            val path = dir?.let { runCatching { it.canonicalPath }.getOrNull() } ?: return
+            list.put(JSONObject().put("path", path).put("name", name))
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            for (v in getSystemService(StorageManager::class.java).storageVolumes) {
+                if (v.state == Environment.MEDIA_MOUNTED || v.state == Environment.MEDIA_MOUNTED_READ_ONLY) {
+                    add(v.directory, if (v.isPrimary) "Internal storage" else v.getDescription(this))
+                }
+            }
+        } else {
+            // each volume's app folder is <volume>/Android/data/…
+            getExternalFilesDirs(null).filterNotNull().forEachIndexed { i, d ->
+                add(File(d.path.substringBefore("/Android/data/")), if (i == 0) "Internal storage" else "SD card")
+            }
+        }
+        Native.cmd("script-message-to", "doga", "doga-lib-access", if (seesVideos()) "yes" else "no", list.toString())
+    }
+
+    private fun askVideos() {
+        if (seesVideos()) tellVideos() else requestPermissions(arrayOf(videosPermission), videosRequest)
+    }
 
     private fun pickFiles() {
         // open by path where Android allows it (resume, series and subtitles need the real file)
@@ -282,6 +372,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
+        if (code == videosRequest) {
+            tellVideos()
+            // refused for good: Android no longer shows the question, only its settings page can allow it
+            if (results.isNotEmpty() && !seesVideos() && !shouldShowRequestPermissionRationale(videosPermission)) {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            }
+        }
         if (code == permRequest) {
             // either way: without it, files still open (by handle, without the folder around them)
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {

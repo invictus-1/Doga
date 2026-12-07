@@ -21,6 +21,10 @@ videos and their `.srt` files with the Videos permission. Any other subtitle fil
 saved (`.ass`, `.vtt`, `.sub`…) needs "All files access", which the subtitle menu and Settings ›
 Subtitles offer; Dōga never asks for it on its own.
 
+Library and Directories: folders are picked in the app itself, because Android's own folder picker
+refuses Download and the top of the storage. The Videos permission is asked for when the first
+folder is added. Hold a picture in the Library to play it there. Lists run on when flicked.
+
 ## Building
 
 Needs the Android SDK with NDK 28.2, JDK 21, Rust with the `aarch64-linux-android` target,

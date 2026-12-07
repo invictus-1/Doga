@@ -1399,7 +1399,7 @@ local function draw_idle(vw)
   local by = h - 64 * u
 
   -- the last file couldn't be played
-  if st.error then draw_error_card(42 * u, 28 * u + (st.update and 100 or 46) * u, vw * 0.5) end
+  if st.error then draw_error_card(42 * u, math.max(28 * u + 40 * s, 28 * u + (st.update and 100 or 46) * u), vw * 0.5) end
 
   -- a newer Dōga is out: one quiet chip, top-left
   if st.update then
@@ -1414,6 +1414,30 @@ local function draw_idle(vw)
     txt(ux + 16 * s, uy + uh / 2, label, { size = 13, weight = 600, color = hov and T.onAccent or T.ink, alpha = ua })
     ctx:icon('chev', ux + uw - 30 * s, uy + uh / 2 - 8 * s, 16 * s, hov and T.onAccent or T.accent, ua)
     zone('update', ux, uy, uw, uh)
+  end
+
+  -- Library and Directories: along the top beside the cover, or under it where the window is too
+  -- narrow for that (a phone held upright)
+  local lib_bottom = 0
+  do
+    local dh = 32 * s
+    local dx, dy = vw - 588 * u, 28 * u
+    if dx < 180 * u + 250 * s then
+      dx, dy = vw - 28 * u, bh + 30 * u
+      lib_bottom = dy + dh
+    end
+    local da = 255 - K.span(t, 0.95, 1.3) * 255
+    for _, b in ipairs({ { 'directories', 'Directories', 'open' }, { 'library', 'Library', 'play' } }) do
+      local dw = text_w(b[2], 13 * s) + 52 * s
+      dx = dx - dw
+      local hov = within(dx, dy, dw, dh)
+      fill(cut(dx, dy, dw, dh, 6 * s), hov and T.surface2 or T.surface1, da)
+      stroke(cut(dx, dy, dw, dh, 6 * s), hov and T.accent or T.lineStrong, 1.5 * s, da)
+      ctx:icon(b[3], dx + 12 * s, dy + dh / 2 - 9 * s, 18 * s, T.accent, da)
+      txt(dx + 37 * s, dy + dh / 2, b[2], { size = 13, weight = 600, alpha = da })
+      zone('lib-open', dx - 4 * s, dy - 4 * s, dw + 8 * s, dh + 8 * s, { tab = b[1] })
+      dx = dx - 8 * s
+    end
   end
 
   -- Continue (one row: the file you stopped in, or the next episode of the series you
@@ -1434,7 +1458,7 @@ local function draw_idle(vw)
     end
     local n = #rows
     local bottom = split and by or (by - 150 * k)
-    local limit = bh + 40 * u + 20 * k
+    local limit = math.max(bh + 40 * u + 20 * k, lib_bottom + 22 * k)
     local function top_of() return bottom - n * rh - (cont and (rh + (n > 0 and gap or 0)) or 0) end
     while n > 0 and top_of() < limit do n = n - 1 end
     if cont and top_of() < limit then cont = nil end
@@ -1652,6 +1676,8 @@ local function cm_main()
   end
   local items = {
     { label = 'Open file…', key = hotkey_label('open'), fn = function() mp.commandv('script-message-to', 'main', 'doga-open') end },
+    { label = 'Library…', fn = function() st.L.open('library') end },
+    { label = 'Directories…', fn = function() st.L.open('directories') end },
     { sep = true },
     { label = 'Audio', sub = cm_audio, value = not nofile and chip_label('audio') or nil, disabled = nofile },
     { label = 'Subtitles', sub = cm_subs, value = not nofile and chip_label('sub') or nil, disabled = nofile },
@@ -2363,7 +2389,10 @@ render = function()
   st.cm_rects = nil
   local now = mp.get_time()
   local vw = st.w - panel_w()
-  if st.idle or st.demo_idle then
+  if st.L.on then
+    was_visible = controls_visible(now)
+    st.L.draw() -- covers everything
+  elseif st.idle or st.demo_idle then
     draw_idle(vw)
   else
     local vis = controls_visible(now)
@@ -2378,8 +2407,8 @@ render = function()
     draw_skip(vw, vis, now)
     draw_resumed(vw, vis, now)
   end
-  if st.panel then draw_panel() end
-  if st.menu and st.sheet_top() and not st.idle and was_visible then draw_menu(vw) end
+  if st.panel and not st.L.on then draw_panel() end
+  if st.menu and st.sheet_top() and not st.idle and was_visible and not st.L.on then draw_menu(vw) end
   draw_osd(now)
   if st.cm then draw_context_menu() end
   if st.settings then draw_settings() end
@@ -2397,6 +2426,7 @@ render = function()
   end
   thumb_sync()
   CW.sync()
+  st.L.preview_sync()
 end
 
 local pending = false
@@ -2504,9 +2534,10 @@ do
   local backups -- newest first: { t = os.time(), items = { { path, pos, dur, t } } }
   local KEEP = 10 -- backups kept; the oldest goes when there are more
   local ROW, PW, PH = 72, 96, 54 -- row height and poster box, css px
-  local ID0, IDS = 20, 40 -- overlay ids for posters (the scrub preview uses 7)
+  local ID0, IDS = 8, 55 -- overlay ids for posters (7 is the scrub preview, 63 the Library one)
   local SORTS = { { 'recent', 'Last watched' }, { 'name', 'Name' }, { 'left', 'Time left' } }
-  local posters = {} -- by path: { t, w, h, asked, addr }
+  local posters = {} -- by path and width: { t, w, h, use, addr, at = the moment addr shows }
+  local uses = 0
   local shown = {}   -- overlay id → what it shows
   CW.ROW, CW.scroll, CW.gen = ROW, 0, 0
 
@@ -2646,23 +2677,60 @@ do
   end
 
   -- A poster for this file near this moment: asked for once per file and size (again when the
-  -- moment moved on by more than a minute, except for the file playing now).
-  function CW.poster(path, pos, w, h, cur)
-    local p = posters[path]
+  -- moment moved on by more than a minute, except for the file playing now). pos -10 is "10% in".
+  -- have: only one that is already there, ask for nothing.
+  -- The host keeps a poster's memory until it is told here that nothing points at it any more.
+  local function let_go(path, t, w, h)
+    mp.commandv('script-message-to', 'main', 'doga-poster-drop', path, tostring(t), tostring(w), tostring(h))
+  end
+  function CW.poster(path, pos, w, h, cur, have)
+    local key = w .. 'x' .. h .. path
+    local p = posters[key]
     local t = math.floor(pos or 0)
-    if not p or p.w ~= w or p.h ~= h or (not cur and math.abs(p.t - t) > 60) then
-      local keep = p and p.w == w and p.h == h and p.addr or nil
-      p = { t = t, w = w, h = h, addr = keep }
-      posters[path] = p
+    if not have and (not p or (not cur and math.abs(p.t - t) > 60)) then
+      p = { path = path, t = t, w = w, h = h, addr = p and p.addr, at = p and p.at, use = p and p.use }
+      posters[key] = p
       mp.commandv('script-message-to', 'main', 'doga-poster', path, tostring(t), tostring(w), tostring(h))
     end
-    return p.addr and p or nil
+    if not (p and p.addr) then return nil end
+    uses = uses + 1
+    p.use = uses
+    return p
   end
   mp.register_script_message('doga-poster-ready', function(path, t, addr, w, h)
-    local p = posters[path]
-    if not p or p.t ~= tonumber(t) then return end
-    if addr ~= '0' and tonumber(w) == p.w and tonumber(h) == p.h then p.addr = addr end
-    request_render()
+    t, w, h = tonumber(t), tonumber(w), tonumber(h)
+    local key = w .. 'x' .. h .. path
+    local p = posters[key]
+    local mine = p and p.t == t
+    if addr == '-1' then -- too many were waiting: ask again if it is still in view
+      if mine then
+        if p.addr then p.t = p.at else posters[key] = nil end
+        request_render()
+      end
+      return
+    end
+    if addr ~= '0' then
+      if mine then
+        if p.addr and p.at ~= t then let_go(path, p.at, w, h) end
+        uses = uses + 1
+        p.addr, p.at, p.use = addr, t, uses
+        -- 96 MB of them at most (but always more than fit on a screen): the longest unseen goes
+        local n, bytes, old, at = 0, 0, nil, nil
+        for k, q in pairs(posters) do
+          if q.addr then
+            n, bytes = n + 1, bytes + q.w * q.h * 4
+            if not old or q.use < old.use then old, at = q, k end
+          end
+        end
+        if n > 80 and bytes > 96 * 1024 * 1024 then
+          posters[at] = nil
+          let_go(old.path, old.at, old.w, old.h)
+        end
+      elseif not (p and p.addr and p.at == t) then
+        let_go(path, t, w, h) -- nobody wants it any more
+      end
+    end
+    if mine then request_render() end
   end)
 
   -- small-caps link in the toolbar, right edge at rx; returns its left edge
@@ -2782,6 +2850,586 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- Library and Directories: the folders the user added, scanned for videos by the host
+-- (src/library.rs), as a page over the whole window with two tabs. Library shows every video as
+-- a big picture, folder by folder; the one under the pointer (on a phone: held) plays there,
+-- silent (src/preview.rs). Directories lists the folders themselves, to add, remove and look
+-- through one by one. Nothing is scanned until a folder is added, and removing one only takes it
+-- off the list.
+-- (A function of its own: this file is at Lua's limit of 200 locals.)
+---------------------------------------------------------------------------
+;(function()
+  local L = { on = false, tab = 'library', scroll = 0, stack = {}, moved = 0, kept = {} }
+  st.L = L
+  local SEP = OPT.android and '/' or '\\'
+  local HEAD, ROW, PW, PH = 64, 72, 96, 54 -- header, list row and its poster box, css px
+  local PREVIEW_ID, PREVIEW_WAIT = 63, 0.35 -- overlay id (above the posters); rest this long to start one
+  local dirs_path = OPT.datadir ~= '' and utils.join_path(OPT.datadir, 'directories.json') or nil
+  local lib_path = OPT.datadir ~= '' and utils.join_path(OPT.datadir, 'library.json') or nil
+  local dirs   -- the folders added: { { path, name } }
+  local found  -- by folder: { ok, files } from the last scan
+  local memo, groups = {}, nil
+  local function host(...) mp.commandv('script-message-to', 'main', ...) end
+  local function count(n) return n == 1 and '1 video' or (n .. ' videos') end
+
+  local function load_found()
+    found, memo, groups = {}, {}, nil
+    local d = read_json(lib_path)
+    for _, e in ipairs(type(d) == 'table' and type(d.roots) == 'table' and d.roots or {}) do
+      if type(e) == 'table' and e.path and type(e.files) == 'table' then found[e.path] = e end
+    end
+  end
+  local function load()
+    if dirs then return end
+    dirs = {}
+    local d = read_json(dirs_path)
+    for _, e in ipairs(type(d) == 'table' and d or {}) do
+      if type(e) == 'table' and type(e.path) == 'string' then dirs[#dirs + 1] = e end
+    end
+    load_found()
+  end
+
+  function L.scan()
+    load()
+    L.scanned = true
+    local paths = {}
+    for i, d in ipairs(dirs) do paths[i] = d.path end
+    L.scanning = #paths > 0 and 0 or nil
+    host('doga-scan', (table.unpack or unpack)(paths))
+  end
+  mp.register_script_message('doga-lib-progress', function(n)
+    if L.scanning then L.scanning = tonumber(n) or 0 end
+    if L.on then request_render() end
+  end)
+  mp.register_script_message('doga-lib-done', function(state)
+    L.scanning = nil
+    if state == 'ok' then load_found()
+    else osd('open', 'Library', 'the scan couldn’t be saved', nil, { off = true }) end
+    if L.on then request_render() end
+  end)
+
+  function L.show(tab)
+    if tab and tab ~= L.tab then
+      L.kept[L.tab] = L.scroll
+      L.tab, L.scroll = tab, L.kept[tab] or 0
+    end
+    L.held, L.pick = nil, nil
+  end
+  function L.open(tab)
+    load()
+    st.cm, st.menu, st.drag = nil, nil, nil
+    L.show(tab)
+    L.on = true
+    if OPT.android then host('doga-lib-query') end
+    if #dirs > 0 and not L.scanned then L.scan() end -- once per launch; after that, Scan does it
+    render()
+  end
+  function L.close() L.on, L.pick, L.after, L.held, L.down = false, nil, nil, nil, nil end
+
+  -- What is in a folder: subfolders with the number of videos under each, then its own videos.
+  -- The scan lists them in that order already.
+  local function inside(root, dir)
+    local key = root .. '\n' .. dir
+    if memo[key] then return memo[key] end
+    local pre = dir:sub(-1) == SEP and dir or (dir .. SEP)
+    local items, files, by, n = {}, {}, {}, 0
+    for _, f in ipairs(found[root] and found[root].files or {}) do
+      if f:sub(1, #pre) == pre then
+        n = n + 1
+        local at = f:find(SEP, #pre + 1, true)
+        if at then
+          local name = f:sub(#pre + 1, at - 1)
+          if not by[name] then
+            by[name] = { kind = 'dir', name = name, path = pre .. name, n = 0 }
+            items[#items + 1] = by[name]
+          end
+          by[name].n = by[name].n + 1
+        else
+          files[#files + 1] = { kind = 'file', path = f }
+        end
+      end
+    end
+    local v = { items = items, n = n, only = #files == 0 and #items == 1 and items[1] or nil }
+    for _, f in ipairs(files) do items[#items + 1] = f end
+    memo[key] = v
+    return v
+  end
+  -- into a folder; one that holds nothing but another folder is passed through
+  local function enter(root, dir, name)
+    local v = inside(root, dir)
+    while v.only do dir, name = v.only.path, v.only.name; v = inside(root, dir) end
+    L.stack[#L.stack + 1] = { root = root, dir = dir, name = name, back = L.scroll }
+    L.scroll = 0
+  end
+  -- Library: every folder with videos of its own, in order; a video in two added folders once
+  local function all_groups()
+    if groups then return groups end
+    groups = { n = 0 }
+    local seen = {}
+    for _, d in ipairs(dirs) do
+      local g, gdir
+      for _, f in ipairs(found[d.path] and found[d.path].files or {}) do
+        if not seen[f] then
+          seen[f] = true
+          local dir = f:match(OPT.android and '^(.*)/' or '^(.*)\\') or ''
+          if dir ~= gdir then
+            g, gdir = { name = (dir == d.path or #dir < #d.path) and d.name or basename(dir), files = {} }, dir
+            groups[#groups + 1] = g
+          end
+          g.files[#g.files + 1] = { kind = 'file', path = f }
+          groups.n = groups.n + 1
+        end
+      end
+    end
+    return groups
+  end
+
+  local function add(path, name)
+    load()
+    if #path > 3 and path:sub(-1) == SEP then path = path:sub(1, -2) end
+    for _, d in ipairs(dirs) do
+      if d.path == path then osd('open', 'Directories', 'already there', name); return end
+    end
+    dirs[#dirs + 1] = { path = path, name = name }
+    write_json(dirs_path, dirs)
+  end
+  mp.register_script_message('doga-lib-picked', function(path) -- Windows' folder dialog
+    if not path or path == '' then return end
+    add(path, basename(path))
+    L.stack = {}
+    L.scan(); render()
+  end)
+  function L.remove_menu(it, x, y)
+    st.cm = { x = x, y = y, items = {
+      { header = 'REMOVE FROM DIRECTORIES?' },
+      { label = 'The videos stay where they are', disabled = true },
+      { sep = true },
+      { label = 'Remove', fn = function()
+        for i = #dirs, 1, -1 do if dirs[i].path == it.path then table.remove(dirs, i) end end
+        groups = nil
+        write_json(dirs_path, dirs)
+        L.scan()
+      end },
+      { label = 'Cancel', fn = function() end },
+    } }
+  end
+
+  -- Android: the phone asks before Dōga may see its videos. `fn` runs once it may.
+  local function allowed(fn)
+    if L.access then fn() else L.after = fn; host('doga-lib-ask') end
+  end
+  mp.register_script_message('doga-lib-access', function(v, vols)
+    local was = L.access
+    L.access = v == 'yes'
+    local t = vols and utils.parse_json(vols)
+    L.vols = type(t) == 'table' and t or {}
+    local fn = L.after
+    if L.access and fn then L.after = nil; fn()
+    elseif L.access and was == false and L.on then L.scan() end
+    request_render()
+  end)
+  -- Android: a folder is picked here. (The system's folder picker refuses Download and the
+  -- storage itself, which is where most videos are.)
+  local function browse(path, name, up)
+    L.pick = { path = path, name = name, up = up, back = L.scroll }
+    L.scroll = 0
+    if path then host('doga-dirs', path); return end
+    L.pick.items = {}
+    for i, v in ipairs(L.vols) do L.pick.items[i] = { kind = 'pick', name = v.name, path = v.path } end
+  end
+  mp.register_script_message('doga-dirs', function(j)
+    local d, p = j and utils.parse_json(j), L.pick
+    if type(d) ~= 'table' or not p or p.path ~= d.path then return end
+    p.items, p.videos = {}, d.videos
+    for i, n in ipairs(d.dirs or {}) do p.items[i] = { kind = 'pick', name = n, path = d.path .. '/' .. n } end
+    request_render()
+  end)
+
+  -- one step back: out of the folder, then out of the page
+  function L.up()
+    L.held = nil
+    local s
+    if L.pick then s = L.pick; L.pick = s.up
+    elseif L.tab == 'directories' and #L.stack > 0 then s = table.remove(L.stack)
+    else L.close() end
+    if s then L.scroll = s.back end
+    render()
+  end
+
+  local ACT = {
+    ['lib-up'] = function() L.up() end,
+    ['lib-tab'] = function(z) L.show(z.data.tab) end,
+    ['lib-scan'] = function() if not L.scanning then L.scan() end end,
+    ['lib-add'] = function()
+      if not OPT.android then host('doga-lib-add'); return end
+      allowed(function()
+        if #L.vols == 1 then browse(L.vols[1].path, L.vols[1].name) else browse(nil, 'Storage') end
+      end)
+    end,
+    ['lib-all'] = function()
+      allowed(function()
+        for _, v in ipairs(L.vols) do add(v.path, v.name) end
+        L.scan()
+      end)
+    end,
+    ['lib-here'] = function()
+      add(L.pick.path, L.pick.name)
+      L.pick, L.stack, L.scroll = nil, {}, 0
+      L.scan()
+    end,
+    ['lib-allow'] = function() allowed(L.scan) end,
+    ['lib-files'] = function() host('doga-files-access') end,
+    ['lib-remove'] = function(z) L.remove_menu(z.data.it, z.x + z.w - CM_W * st.s, z.y + z.h) end,
+    ['lib-row'] = function(z)
+      local it = z.data.it
+      if it.kind == 'pick' then browse(it.path, it.name, L.pick)
+      elseif it.kind == 'root' then
+        if (it.n or 0) > 0 then enter(it.path, it.path, it.name) end
+      elseif it.kind == 'dir' then enter(L.stack[#L.stack].root, it.path, it.name)
+      else
+        L.came = it.path
+        L.close()
+        if st.idle or it.path ~= st.path then mp.commandv('loadfile', it.path, 'replace') end
+      end
+    end,
+  }
+  -- A row acts when the button or finger lifts where it went down, so a swipe that turns out to
+  -- be sideways opens nothing.
+  function L.left(e, z)
+    if e.event ~= 'up' then L.down = z and { z = z, x = st.mx, y = st.my } end
+    if e.event == 'down' then return end
+    local d = L.down
+    L.down = nil
+    if not d then return end
+    if math.abs(st.mx - d.x) > 12 * st.s or math.abs(st.my - d.y) > 12 * st.s then return end
+    L.held = nil
+    if ACT[d.z.id] then ACT[d.z.id](d.z) end
+  end
+  -- right click, or a finger held: a folder's Remove; on a phone, a video's preview
+  function L.hold(z)
+    local it = z and z.data and z.data.it
+    if not it then L.held = nil
+    elseif it.kind == 'root' then L.remove_menu(it, st.mx, st.my)
+    elseif OPT.android and it.kind == 'file' and z.data.card then L.held = it.path end
+  end
+  function L.by(d) L.scroll = L.scroll + d; L.moved = mp.get_time(); L.held = nil end
+
+  -- A file opened from outside (another app, Explorer, a drop) shows itself; the playlist moving
+  -- on by itself under the page does not.
+  local ended
+  mp.register_event('end-file', function(e) ended = e.reason end)
+  mp.register_event('start-file', function()
+    if L.on and ended ~= 'eof' then L.close() end
+    ended = nil
+  end)
+  -- Back from a video picked here returns here, as long as it is still that folder's
+  function L.back_here()
+    return L.came and st.path and dir_key(L.came) == dir_key(st.path)
+  end
+
+  ------------------------------------------------------------------ the moving preview
+  -- L.card: the card to play in, set by each draw. pv: the one playing or about to. Its number
+  -- goes up with every change, and frames of any other number are ignored: their memory may be
+  -- gone (see src/preview.rs).
+  local pv, pv_n = nil, 0
+  local function pv_stop()
+    if not pv then return end
+    if pv.timer then pv.timer:kill() else host('doga-preview-stop') end
+    if pv.up then mp.command_native({ 'overlay-remove', PREVIEW_ID }) end
+    pv, pv_n = nil, pv_n + 1
+  end
+  function L.preview_sync()
+    local c = L.card
+    L.card = nil
+    if not c or st.settings or st.cm then pv_stop(); return end
+    if pv and pv.path == c.path and pv.w == c.w and pv.h == c.h and pv.y == c.y and pv.x == c.x then return end
+    pv_stop()
+    pv_n = pv_n + 1
+    local me = c
+    me.n, pv = pv_n, c
+    me.timer = mp.add_timeout(PREVIEW_WAIT, function()
+      if pv ~= me then return end
+      me.timer = nil
+      host('doga-preview', me.path, tostring(me.t), tostring(me.w), tostring(me.h), tostring(me.n))
+    end)
+  end
+  mp.register_script_message('doga-preview-frame', function(n, addr)
+    if not pv or pv.timer or tonumber(n) ~= pv.n then return end
+    pv.up = true
+    mp.command_native({ 'overlay-add', PREVIEW_ID, pv.x, pv.y, '&' .. addr, pv.top * pv.w * 4, 'bgra', pv.w, pv.vh, pv.w * 4 })
+    host('doga-preview-next', n)
+  end)
+  -- Android: the app left the screen
+  mp.register_script_message('doga-away', function() L.held = nil; if L.on then render() end end)
+
+  ------------------------------------------------------------------ drawing
+  -- how far a video got: is it playing now, watched, the part seen (nil if not started), a line of text
+  local function state(path)
+    local rec = recent_for(path)
+    local cur = not st.idle and path == st.path
+    local seen = rec and rec.watched and not cur
+    local pos, dur = rec and rec.pos or 0, rec and rec.dur or 0
+    if cur and st.dur > 0 then pos, dur = st.pos, st.dur end
+    local part = not seen and pos > 5 and dur > 0 and math.min(1, pos / dur) or nil
+    local times = short_time(pos) .. ' / ' .. short_time(dur)
+    local meta = cur and 'NOW · ' .. times or seen and 'Watched' or part and times or (path:match('%.(%w+)$') or ''):upper()
+    return cur, seen, part, meta, part and math.floor(pos) or -10
+  end
+  local function tick(x, y, clip)
+    local k = 18 * st.s / 24
+    stroke(poly({ x + 5 * k, y + 12.5 * k, x + 9.5 * k, y + 17 * k, x + 19 * k, y + 7.5 * k, x + 9.5 * k, y + 17 * k }), T.muted, 1.75 * k, 0, clip)
+  end
+
+  -- everything below the header. a = { x0, w, y, h, clip, resting, want }
+  local function poster(a, path, t, x, y, w, h, cur)
+    local top = math.max(0, r(a.y) - y)
+    local vh = math.min(h, r(a.y + a.h) - y) - top
+    if vh <= 0 then return nil end
+    local p = CW.poster(path, t, w, h, cur, not a.resting)
+    if p then a.want[#a.want + 1] = { addr = p.addr, w = w, x = x, y = y + top, top = top, vh = vh } end
+    return { path = path, t = p and p.at or t, w = w, h = h, x = x, y = y + top, top = top, vh = vh }
+  end
+
+  -- Library: big pictures. Returns the height of it all.
+  local function draw_cards(a)
+    local s = st.s
+    local g = 16 * s
+    local cols = a.w < 600 * s and 2 or math.max(2, math.min(5, math.floor(a.w / (260 * s))))
+    if a.w < 300 * s then cols = 1 end
+    local pad = (a.w < 600 * s and 12 or 24) * s
+    if a.w < 600 * s then g = 10 * s end
+    local w = math.min(1024, math.floor((a.w - 2 * pad - (cols - 1) * g) / cols / 2) * 2)
+    local h = r(w * 9 / 32) * 2
+    local rh, head = h + 68 * s, 44 * s
+    local total = 0
+    local tops = {}
+    for i, grp in ipairs(all_groups()) do
+      tops[i] = total
+      total = total + head + math.ceil(#grp.files / cols) * rh
+    end
+    total = total + 16 * s
+    L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
+    for i, grp in ipairs(groups) do
+      local gy = a.y + tops[i] - L.scroll
+      local n = math.ceil(#grp.files / cols)
+      if gy >= a.y + a.h then break end
+      if gy + head + n * rh > a.y then
+        local cnt = tostring(#grp.files)
+        local name = fit(grp.name, a.w - 2 * pad - 60 * s, 15 * s)
+        txt(a.x0 + pad, gy + 26 * s, name, { size = 15, weight = 600, extra = a.clip })
+        txt(a.x0 + pad + text_w(name, 15 * s) + 12 * s, gy + 26 * s, cnt, { size = 12, mono = true, weight = 500, color = T.muted, extra = a.clip })
+        local first = math.max(0, math.floor((a.y - gy - head) / rh))
+        local last = math.min(n - 1, math.floor((a.y + a.h - gy - head) / rh))
+        for k = first * cols + 1, math.min(#grp.files, (last + 1) * cols) do
+          local it = grp.files[k]
+          local x = r(a.x0 + pad + (k - 1) % cols * (w + g))
+          local y = r(gy + head + math.floor((k - 1) / cols) * rh)
+          local vy0, vy1 = math.max(y, a.y), math.min(y + rh - 8 * s, a.y + a.h)
+          if vy1 > vy0 then
+            local cur, seen, part, meta, t = state(it.path)
+            local hov = not st.cm and within(x, vy0, w, vy1 - vy0)
+            if OPT.android then hov = L.held == it.path end
+            if hov or cur then
+              local b = 2 * s
+              fill(rect(x - b, y - b, w + 2 * b, h + 2 * b), T.accent, 0, a.clip)
+            end
+            fill(rect(x, y, w, h), T.surface1, 0, a.clip)
+            zone('lib-row', x, vy0, w, vy1 - vy0, { it = it, card = true })
+            if part then
+              fill(rect(x, y + h + 3 * s, w, 3 * s), T.line, 0, a.clip)
+              fill(rect(x, y + h + 3 * s, r(w * part), 3 * s), T.accent, 0, a.clip)
+            end
+            if seen then tick(x + w - 18 * s, y + h + 8 * s, a.clip) end
+            local tw = w - (seen and 24 or 0) * s
+            txt(x, y + h + 20 * s, fit(clean_title(it.path), tw, 14 * s), { size = 14, weight = 500, color = seen and T.muted or T.ink, extra = a.clip })
+            txt(x, y + h + 40 * s, fit(meta, w, 12 * s, true), { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = a.clip })
+            local c = poster(a, it.path, t, x, y, w, h, cur)
+            if hov and a.resting then L.card = c end
+          end
+        end
+      end
+    end
+    return total
+  end
+
+  -- Directories: a list. Returns the height of it all.
+  local function draw_list(a, items, tail)
+    local s = st.s
+    local cw = math.min(a.w, 1200 * s) -- two comfortable columns at most
+    local x0 = r(a.x0 + (a.w - cw) / 2)
+    local cols = cw >= 700 * s and 2 or 1
+    local rw, rh = cw / cols, ROW * s
+    local total = math.ceil(#items / cols) * rh + tail
+    L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
+    local bw, bh = r(PW * s / 2) * 2, r(PH * s / 2) * 2
+    local first = math.floor(L.scroll / rh) * cols + 1
+    local last = math.min(#items, math.ceil((L.scroll + a.h) / rh) * cols)
+    for i = first, last do
+      local it = items[i]
+      local x, y = r(x0 + (i - 1) % cols * rw), a.y + math.floor((i - 1) / cols) * rh - L.scroll
+      local vy0, vy1 = math.max(y, a.y), math.min(y + rh, a.y + a.h)
+      if vy1 > vy0 then
+        local cur, seen, part, meta, t
+        if it.kind == 'file' then cur, seen, part, meta, t = state(it.path) end
+        if cur or (not st.cm and within(x, vy0, rw, vy1 - vy0)) then fill(rect(x + 4 * s, y, rw - 8 * s, rh), T.surface2, 0, a.clip) end
+        zone('lib-row', x, vy0, rw, vy1 - vy0, { it = it })
+        local px, py = r(x + 16 * s), r(y + 7 * s)
+        local tx, tr = px + bw + 12 * s, x + rw - 16 * s -- where the text starts and ends
+        if it.kind == 'file' then
+          fill(rect(px, py, bw, bh), T.surface1, 0, a.clip)
+          if part then
+            fill(rect(px, py + bh + 3 * s, bw, 2 * s), T.line, 0, a.clip)
+            fill(rect(px, py + bh + 3 * s, r(bw * part), 2 * s), T.accent, 0, a.clip)
+          end
+          if seen then tick(tr - 18 * s, y + 27 * s, a.clip); tr = tr - 28 * s end
+          txt(tx, y + 26 * s, fit(clean_title(it.path), tr - tx, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = a.clip })
+          txt(tx, y + 47 * s, meta, { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = a.clip })
+          poster(a, it.path, t, px, py, bw, bh, cur)
+        else
+          fill(cut(px, py, bw, bh, 6 * s), T.surface1, 0, a.clip)
+          local ix, iy = px + bw / 2 - 12 * s, py + bh / 2 - 12 * s
+          stroke(poly({ ix + 3.5 * s, iy + 5.5 * s, ix + 10 * s, iy + 5.5 * s, ix + 12 * s, iy + 8 * s, ix + 20.5 * s, iy + 8 * s,
+            ix + 20.5 * s, iy + 18.5 * s, ix + 3.5 * s, iy + 18.5 * s }), it.gone and T.muted or T.accent, 1.75 * s, 0, a.clip)
+          tr = tr - 28 * s
+          local cy = y + rh / 2
+          if it.kind == 'root' then
+            local cx = tr + 18 * s
+            for _, d in ipairs({ 1, -1 }) do
+              stroke(poly({ cx - 5 * s, cy - 5 * s * d, cx + 5 * s, cy + 5 * s * d }), T.muted, 1.5 * s, 0, a.clip)
+            end
+            zone('lib-remove', x + rw - 56 * s, vy0, 56 * s, vy1 - vy0, { it = it })
+          else
+            stroke(poly({ tr + 14 * s, cy - 5 * s, tr + 19 * s, cy, tr + 14 * s, cy + 5 * s, tr + 19 * s, cy }), T.muted, 1.5 * s, 0, a.clip)
+          end
+          meta = it.gone and 'Can’t be reached right now' or it.n and count(it.n) or nil
+          if it.kind == 'root' then meta = (meta and meta .. ' · ' or '') .. it.path end
+          txt(tx, y + (meta and 26 or 36) * s, fit(it.name, tr - tx, 14 * s), { size = 14, weight = 500, extra = a.clip })
+          if meta then txt(tx, y + 47 * s, fit(meta, tr - tx, 12 * s), { size = 12, color = T.muted, extra = a.clip }) end
+        end
+      end
+    end
+    return total, x0, cw
+  end
+
+  function L.draw()
+    local s, W, H = st.s, st.w, st.h
+    fill(rect(0, 0, W, H), T.surface0)
+    zone('lib', 0, 0, W, H)
+    -- a folder that is gone since the last scan: back to one that isn't
+    while not L.pick and not L.scanning and #L.stack > 0 do
+      local c = L.stack[#L.stack]
+      if inside(c.root, c.dir).n > 0 then break end
+      table.remove(L.stack)
+      L.scroll = c.back
+    end
+    local pick = L.pick
+    local at = not pick and L.tab == 'directories' and L.stack[#L.stack] or nil
+    local items, title, sub
+    if pick then
+      items, title = pick.items or {}, pick.path and pick.name or 'Add a directory'
+      sub = not pick.path and 'Where is it?' or not pick.items and ''
+        or (pick.videos or 0) > 0 and (count(pick.videos) .. ' here') or 'Open a folder, or add this one'
+    elseif at then
+      local v = inside(at.root, at.dir)
+      items, title, sub = v.items, at.name, count(v.n)
+    else
+      items = {}
+      for i, d in ipairs(dirs) do
+        local f = found[d.path]
+        items[i] = { kind = 'root', name = d.name or basename(d.path), path = d.path, n = f and #f.files, gone = f and not f.ok }
+      end
+      sub = #dirs > 0 and count(all_groups().n) or 'Your own folders, all in one place'
+    end
+    if L.scanning and not pick then sub = L.scanning > 0 and ('Scanning… ' .. L.scanning .. ' found') or 'Scanning…' end
+
+    -- header: back, the two tabs (or the folder's name), what can be done here
+    fill(rect(0, 0, W, HEAD * s), T.surface1)
+    fill(rect(0, HEAD * s, W, 1 * s), T.line)
+    if within(8 * s, 12 * s, 40 * s, 40 * s) then fill(rect(8 * s, 12 * s, 40 * s, 40 * s), T.surface2) end
+    local ax, ay = 28 * s, 32 * s
+    stroke(poly({ ax + 3 * s, ay - 7 * s, ax - 4 * s, ay, ax + 3 * s, ay + 7 * s, ax - 4 * s, ay }), T.ink, 1.75 * s)
+    zone('lib-up', 0, 0, 52 * s, HEAD * s)
+    local rx = W - 16 * s
+    if pick then
+      if pick.path then rx = rx - sbutton('', 'lib-here', rx, 16 * s, 'Add this folder', nil, true) - 12 * s end
+    elseif #dirs > 0 then
+      if not at then rx = rx - sbutton('', 'lib-add', rx, 16 * s, 'Add', nil, true) - 8 * s end
+      rx = rx - sbutton('', 'lib-scan', rx, 16 * s, 'Scan') - 12 * s
+    end
+    local tx = 56 * s
+    if title then
+      txt(tx, 23 * s, fit(title, rx - tx, 18 * s), { size = 18, weight = 600 })
+      tx = tx + text_w(title, 18 * s)
+    else
+      local px = W < 600 * s and 15 or 18
+      for _, tb in ipairs({ { 'library', 'Library' }, { 'directories', 'Directories' } }) do
+        local on = L.tab == tb[1]
+        local tw = text_w(tb[2], px * s)
+        local hov = within(tx - 8 * s, 0, tw + 16 * s, HEAD * s)
+        txt(tx, 22 * s, tb[2], { size = px, weight = 600, color = (on or hov) and T.ink or T.muted })
+        if on then fill(rect(tx, 34 * s, tw, 2 * s), T.accent) end
+        zone('lib-tab', tx - 8 * s, 0, tw + 16 * s, HEAD * s, { tab = tb[1] })
+        tx = tx + tw + 20 * s
+      end
+    end
+    txt(56 * s, 48 * s, fit(sub, rx - 56 * s, 12 * s), { size = 12, color = T.muted })
+    if rx - tx > 120 * s then kctx():motif(rx - 84 * s, 28 * s, 72 * s, 8 * s, T.lineStrong) end
+
+    local y = HEAD * s + 8 * s
+    -- a line of text with a button under it; returns the button's right edge
+    local function note(x, ny, w, line, id, label, primary)
+      txt(x, ny + 16 * s, fit(line, w, 14 * s), { size = 14, color = T.muted })
+      local bw = text_w(label, 13 * s) + 32 * s
+      sbutton('', id, x + bw, ny + 36 * s, label, nil, primary)
+      return x + bw
+    end
+    if not pick and #dirs == 0 then
+      local bx = note(16 * s, y + 8 * s, W - 32 * s, 'Add a folder and Dōga shows every video in it.', 'lib-add', 'Add a directory', true)
+      if OPT.android then
+        sbutton('', 'lib-all', bx + 8 * s + text_w('Scan the whole phone', 13 * s) + 32 * s, y + 44 * s, 'Scan the whole phone')
+      end
+      return
+    end
+    if OPT.android and L.access == false and not pick then
+      note(16 * s, y, W - 32 * s, 'Android isn’t letting Dōga see your videos.', 'lib-allow', 'Allow', true)
+      y = y + 80 * s
+    end
+
+    -- frames are asked for once the list rests, not for everything that flies past
+    local resting = mp.get_time() - L.moved > 0.15
+    if not resting and not L.timer then
+      L.timer = mp.add_timeout(0.2, function() L.timer = nil; if L.on then render() end end)
+    end
+    local a = { x0 = 0, w = W, y = y, h = H - y, resting = resting, want = {},
+      clip = string.format('\\clip(%d,%d,%d,%d)', 0, r(y), r(W), r(H)) }
+    local total
+    if not pick and L.tab == 'library' then
+      if all_groups().n == 0 then
+        if not L.scanning then txt(16 * s, y + 24 * s, fit('No videos found in your directories.', W - 32 * s, 14 * s), { size = 14, color = T.muted }) end
+        L.scroll = 0
+        return
+      end
+      total = draw_cards(a)
+    else
+      -- last thing on the first page: what the Videos permission alone doesn't show
+      local more = OPT.android and not at and not pick and L.access and st.files == false
+      local tail = (more and 96 or 16) * s
+      local x0, cw
+      total, x0, cw = draw_list(a, items, tail)
+      local ny = y + total - tail - L.scroll + 12 * s
+      if more and ny >= y and ny + 72 * s <= H then
+        note(x0 + 16 * s, ny, cw - 32 * s, 'Some videos missing? Android hides a few kinds.', 'lib-files', 'Allow all files')
+      end
+    end
+    CW.want = a.want
+    if total > a.h then -- thin scroll indicator
+      local sh = math.max(24 * s, a.h * a.h / total)
+      fill(rect(W - 5 * s, y + (a.h - sh) * L.scroll / (total - a.h), 3 * s, sh), T.lineStrong)
+    end
+  end
+end)()
+
+---------------------------------------------------------------------------
 -- Input
 ---------------------------------------------------------------------------
 local function seek_drag_update(final)
@@ -2836,6 +3484,7 @@ local ACTIONS = {
     end
   end,
   recent = function(z) mp.commandv('loadfile', z.data.path, 'replace') end,
+  ['lib-open'] = function(z) st.L.open(z.data.tab) end,
   ['recent-clear'] = function() st.clear_recent() end,
   ['pl-tab'] = function(z) st.tab = z.data.tab end,
   ['cw-row'] = function(z)
@@ -2880,6 +3529,7 @@ local function on_left(e)
       render()
       return
     end
+    if st.L.on then st.L.left(e, z); render(); return end
     if st.menu and not (z and (z.id == 'trk' or z.id == 'menu' or z.id == 'chip-audio' or z.id == 'chip-sub' or z.id == 'files-access')) then
       st.menu = nil; render(); return
     end
@@ -2921,6 +3571,7 @@ local function on_left(e)
     end
     render()
   elseif e.event == 'up' then
+    if st.L.on then st.L.left(e); render(); return end
     local d = st.drag
     st.drag = nil
     if d and d.id == 'seek' then
@@ -2977,23 +3628,31 @@ mp.add_key_binding(nil, 'vol-up', function() change_volume(5) end, { repeatable 
 mp.add_key_binding(nil, 'vol-down', function() change_volume(-5) end, { repeatable = true })
 -- Touch: a vertical swipe scrolls what is under the finger by the distance it moved (pixels).
 -- Over the picture it does nothing (no hidden volume gesture).
-mp.register_script_message('doga-scroll', function(dy)
+-- A flick keeps going by itself; it is told to stop once there is nothing left to scroll.
+mp.register_script_message('doga-scroll', function(dy, flick)
   dy = tonumber(dy) or 0
+  local function at() return (st.settings and st.settings.scroll or 0) + st.L.scroll + CW.scroll + st.scroll end
+  local was = at()
+  local function stop() if flick then mp.commandv('script-message-to', 'main', 'doga-scroll-end') end end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - dy
+  elseif st.L.on then st.L.by(-dy)
   elseif in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - dy
   elseif in_panel() then st.scroll = st.scroll - dy
-  else return end
+  else stop(); return end
   render()
+  if at() == was then stop() end
 end)
 mp.add_key_binding(nil, 'wheel-up', function()
   if st.cm and st.cm_step(hit(), 5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) - 56 * st.s; render(); return end
+  if st.L.on then st.L.by(-96 * st.s); render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll - CW.ROW * st.s; render()
   elseif in_panel() then st.scroll = st.scroll - ROW_H * st.s; render() else change_volume(5) end
 end, { repeatable = true })
 mp.add_key_binding(nil, 'wheel-down', function()
   if st.cm and st.cm_step(hit(), -5) then render(); return end
   if st.settings then st.settings.scroll = (st.settings.scroll or 0) + 56 * st.s; render(); return end
+  if st.L.on then st.L.by(96 * st.s); render(); return end
   if in_panel() and st.tab == 'continue' then CW.scroll = CW.scroll + CW.ROW * st.s; render()
   elseif in_panel() then st.scroll = st.scroll + ROW_H * st.s; render() else change_volume(-5) end
 end, { repeatable = true })
@@ -3108,6 +3767,7 @@ mp.add_key_binding(nil, 'context-menu', function()
   st.menu, st.cm = nil, nil
   render() -- zones as they are without a menu, to see what is under the pointer
   local z = hit()
+  if st.L.on then st.L.hold(z); render(); return end
   local e = z and z.id == 'pl-row' and st.playlist[z.data.i]
   if e then
     -- on a playlist entry: that entry's own menu. It is found again by id when clicked, in case
@@ -3135,6 +3795,7 @@ end)
 mp.add_key_binding(nil, 'escape', function()
   if st.settings then close_settings(); return end
   if st.cm then st.cm = nil
+  elseif st.L.on then st.L.up()
   elseif st.menu then st.menu = nil
   elseif st.drag then st.drag = nil
   elseif st.info then st.info = false
@@ -3144,13 +3805,15 @@ end)
 -- Android's Back: close what is open, the playlist panel last; then the video, back to the start
 -- screen to pick another (its position saved, as on quit); on the start screen, leave the app.
 mp.register_script_message('doga-back', function()
-  if st.settings or st.cm or st.menu or st.drag or st.info then
+  if st.settings or st.cm or st.L.on or st.menu or st.drag or st.info then
     mp.command('script-binding doga/escape')
   elseif st.panel then
     st.panel = false; apply_margin(); save_settings(); render()
   elseif not st.idle then
     if cfg.resume then mp.command('write-watch-later-config') end
+    local here = st.L.back_here()
     mp.command('stop')
+    if here then st.L.open() end -- picked in the Library or Directories: back there
   else
     mp.commandv('script-message-to', 'main', 'doga-leave')
   end
@@ -3177,6 +3840,7 @@ mp.register_script_message('doga-files', function(v)
   local was = st.files
   st.files = v == 'yes'
   if st.files and was == false and not st.idle then mp.commandv('rescan-external-files', 'reselect') end
+  if st.files and was == false and st.L.on then st.L.scan() end
   render()
 end)
 if OPT.android then mp.commandv('script-message-to', 'main', 'doga-files-query') end

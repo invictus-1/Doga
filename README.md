@@ -33,7 +33,7 @@ The video in these pictures is a set of test clips drawn for this page.
 | **B** / Shift+B | next / previous audio track |
 | **V** / Shift+V | next / previous subtitle track (Off is part of the cycle) |
 | Space, click | play / pause (a video that has ended plays again from the start) |
-| Right-click | menu: open, audio, subtitles (+ delay), video (aspect, rotate, deinterlace, screenshot, copy frame), speed, theme, playlist, info, fullscreen, always on top |
+| Right-click | menu: open, library, directories, audio, subtitles (+ delay), video (aspect, rotate, deinterlace, screenshot, copy frame), speed, theme, playlist, info, fullscreen, always on top |
 | ← / → | 5 seconds back / forward |
 | Shift+← / → or , / . | one frame |
 | ↑ / ↓, wheel | volume |
@@ -96,6 +96,8 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 - **Watched marks:** the playlist shows a tick on episodes you finished and a thin line for how far you got in the ones you started.
 - **The playlist follows along:** the panel opens with the playing episode in the middle and scrolls to keep it in view as the series goes on. Scrolling by hand is left alone until the next episode starts.
 - **Continue watching:** the playlist panel has a second tab, Continue watching, with every video you stopped partway: a frame from where you left off, how far you got and how much is left. Click one to pick up there. Sort by last watched, name or time left. **Clear** empties it after asking first, and keeps a copy you can bring back from **Previous** (the ten newest copies are kept). Settings › General › Back up Continue watching before Clear turns the copy off (it is on by default); Clear is then for good. Resume positions and watched marks stay either way, and a video you open again is listed again.
+- **Library:** every video from the folders you added, as big pictures over the whole window. Rest the pointer on one and it plays there, silent (on a phone, hold it); click to play it. Open it from the start screen or the right-click menu.
+- **Directories:** the second tab of that page. Add the folders you keep videos in, look through them folder by folder, or take one off the list (the files stay). Dōga looks through them when you first open the page after a launch, and whenever you press Scan. Nothing is scanned until you add a folder, and only file names are kept (`library.json` in the settings folder).
 - **Remove from the playlist:** right-click an entry in the playlist panel and choose "Remove from playlist", for example an episode you've finished. Only the list changes; the file stays where it is. If it was the one playing, the next one starts. Opening the series again lists it again.
 - **When something can't play:** a broken or unsupported file gets a plain message saying which file and why, and the playlist carries on.
 - **One window:** opening a video while Dōga is already open plays it in that window. Several files opened together from Explorer become one playlist.
@@ -115,7 +117,7 @@ Run `dist\Doga-Setup.exe`. It installs just for you, with no admin rights, into 
 
 ### Android
 
-Each release also has `Doga-<version>.apk`. Open it on the phone (your browser or file manager asks once to allow installing apps from it). Android 9 or newer, 64-bit ARM. The same player: the folder playlist and series, Continue watching, resume, the themes and settings. It works upright or sideways, by touch. Dōga asks for one permission, Videos, so it can open files by their place on the phone. Subtitle files other apps saved, apart from `.srt` (`.ass`, `.vtt`…), need "All files access", which Dōga offers in its subtitle menu and Settings and never asks for on its own. It updates itself like the Windows app. How it's built: [android/README.md](android/README.md).
+Each release also has `Doga-<version>.apk`. Open it on the phone (your browser or file manager asks once to allow installing apps from it). Android 9 or newer, 64-bit ARM. The same player: the Library and Directories, the folder playlist and series, Continue watching, resume, the themes and settings. It works upright or sideways, by touch. Dōga asks for one permission, Videos, so it can open files by their place on the phone. Subtitle files other apps saved, apart from `.srt` (`.ass`, `.vtt`…), need "All files access", which Dōga offers in its subtitle menu and Settings and never asks for on its own. It updates itself like the Windows app. How it's built: [android/README.md](android/README.md).
 
 Build the installer yourself:
 

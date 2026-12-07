@@ -10,10 +10,14 @@
 
 #[path = "../../../src/host.rs"]
 mod host;
+#[path = "../../../src/library.rs"]
+mod library;
 #[path = "../../../src/mpv.rs"]
 mod mpv;
 #[path = "../../../src/posters.rs"]
 mod posters;
+#[path = "../../../src/preview.rs"]
+mod preview;
 #[path = "../../../src/series.rs"]
 mod series;
 #[path = "../../../src/thumbs.rs"]
@@ -83,11 +87,12 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, files: Vec<String>) -> R
     });
 
     let thumbs = thumbs::spawn(mpv.clone(), lib.clone());
-    let posters = posters::spawn(mpv.clone(), lib);
+    let posters = posters::spawn(mpv.clone(), lib.clone());
+    let preview = preview::spawn(mpv.clone(), lib);
     let data = data.to_path_buf();
     std::thread::Builder::new()
         .name("doga-events".into())
-        .spawn(move || event_loop(mpv, data, thumbs, posters))
+        .spawn(move || event_loop(mpv, data, thumbs, posters, preview))
         .map_err(|e| e.to_string())?;
     Ok(())
 }
@@ -100,7 +105,7 @@ fn to_java(msg: &str) {
     }
 }
 
-fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters: Sender<posters::Req>) {
+fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters: Sender<posters::Msg>, preview: Sender<preview::Cmd>) {
     loop {
         match mpv.wait(-1.0) {
             Ev::Shutdown => break,
@@ -122,11 +127,27 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
                         let _ = thumbs.send(r);
                     }
                 }
-                Some("doga-poster") => {
-                    if let Some(r) = posters::Req::parse(&args) {
+                Some("doga-preview" | "doga-preview-next" | "doga-preview-stop") => {
+                    if let Some(c) = preview::Cmd::parse(&args) {
+                        let _ = preview.send(c);
+                    }
+                }
+                Some("doga-poster" | "doga-poster-drop") => {
+                    if let Some(r) = posters::Msg::parse(&args) {
                         let _ = posters.send(r);
                     }
                 }
+                Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
+                Some("doga-dirs") => {
+                    if let Some(d) = args.get(1) {
+                        library::spawn_dirs(mpv.clone(), d.clone());
+                    }
+                }
+                // may Dōga see the phone's videos, and where its storage is; "ask" asks the user
+                Some("doga-lib-query") => to_java("lib-query"),
+                Some("doga-lib-ask") => to_java("lib-ask"),
+                // a flicked list reached its end
+                Some("doga-scroll-end") => to_java("scroll-end"),
                 // updates: Android does the network and the installer (Updater.kt)
                 Some("doga-update-check") => to_java("update-check"),
                 Some("doga-update-install") => to_java("update-install"),

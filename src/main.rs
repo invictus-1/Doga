@@ -5,9 +5,11 @@
 
 mod host;
 mod ipc;
+mod library;
 mod mpv;
 mod pack;
 mod posters;
+mod preview;
 mod series;
 mod setup;
 mod splash;
@@ -188,6 +190,7 @@ fn run_player() {
     let mpv = Arc::new(mpv);
     let thumbs = thumbs::spawn(mpv.clone(), dll.clone());
     let posters = posters::spawn(mpv.clone(), dll.clone());
+    let preview = preview::spawn(mpv.clone(), dll.clone());
 
     for (i, f) in args.iter().enumerate() {
         let _ = mpv.command(&["loadfile", f, if i == 0 { "replace" } else { "append" }]);
@@ -212,6 +215,8 @@ fn run_player() {
             Ev::FileLoaded => on_file_loaded(&mpv, &data),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("doga-open") => open_dialog(&mpv),
+                Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
+                Some("doga-lib-add") => add_folder_dialog(&mpv),
                 Some("doga-update-install") => update::spawn_install(mpv.clone()),
                 Some("doga-update-check") => update::spawn_check_now(mpv.clone(), data.clone()),
                 Some("doga-open-data") => sys::shell_open(&data.to_string_lossy()),
@@ -238,8 +243,13 @@ fn run_player() {
                         let _ = thumbs.send(r);
                     }
                 }
-                Some("doga-poster") => {
-                    if let Some(r) = posters::Req::parse(&args) {
+                Some("doga-preview" | "doga-preview-next" | "doga-preview-stop") => {
+                    if let Some(c) = preview::Cmd::parse(&args) {
+                        let _ = preview.send(c);
+                    }
+                }
+                Some("doga-poster" | "doga-poster-drop") => {
+                    if let Some(r) = posters::Msg::parse(&args) {
                         let _ = posters.send(r);
                     }
                 }
@@ -487,6 +497,15 @@ fn copy_frame(m: &Mpv) {
 
 fn screenshot_dir() -> Option<PathBuf> {
     sys::pictures_dir().map(|p| p.join("Dōga"))
+}
+
+/// Directories › Add: Windows' folder picker.
+fn add_folder_dialog(m: &Mpv) {
+    let owner: isize = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
+    sys::com_init(); // the dialog needs it
+    if let Some(dir) = sys::pick_folder(owner, "Choose a folder with videos") {
+        let _ = m.command(&["script-message-to", "doga", "doga-lib-picked", &dir.to_string_lossy()]);
+    }
 }
 
 fn open_dialog(m: &Mpv) {
