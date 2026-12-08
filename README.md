@@ -135,7 +135,7 @@ The installer is `doga.exe` with a compressed payload appended (`src/pack.rs`; W
 
 ## Updates
 
-A few seconds after launch, at most once a day, Dōga asks GitHub whether there's a newer release. That request is the only thing it ever sends over the network. If a newer release exists, "Update to x.y.z" appears on the start screen and at the top of the right-click menu, and nothing interrupts what you're watching. Clicking it:
+A few seconds after launch, at most once a day, Dōga asks GitHub whether there's a newer release. That request is the only thing it sends over the network, unless you turn on Web streams (Settings › Playback): then a playlist you open (`.m3u`, `.m3u8`, `.pls`) may play from the internet, and the sites in it see your IP address. If a newer release exists, "Update to x.y.z" appears on the start screen and at the top of the right-click menu, and nothing interrupts what you're watching. Clicking it:
 1. downloads the installer and its signature,
 2. checks the signature against the key built into Dōga, and refuses anything that doesn't match,
 3. updates in place, keeping your settings and choices, and reopens Dōga.

@@ -120,6 +120,7 @@ fn main() {
 const SETTINGS: &str = "--settings";
 
 fn run_player() {
+    sys::leave_video_folder();
     // Debug builds with DOGA_MSG_LEVEL set also print how long each startup step took.
     let t0 = std::time::Instant::now();
     let timing = cfg!(debug_assertions) && std::env::var_os("DOGA_MSG_LEVEL").is_some();
@@ -351,6 +352,9 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt("load-scripts", "no");
     m.opt("osc", "no");
     m.opt("ytdl", "no");
+    // A "video" or subtitle file can really be a list of other files, on any computer. The script
+    // allows this again for the kinds where it's wanted (doga.lua, st.open_as).
+    m.opt("access-references", "no");
     for o in ["load-stats-overlay", "load-console", "load-auto-profiles", "load-select", "load-positioning", "load-commands", "load-context-menu"] {
         m.opt(o, "no");
     }

@@ -55,6 +55,12 @@ extern "system" {
 extern "system" {
     fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn FreeLibrary(m: *mut c_void) -> i32;
+    fn SetDllDirectoryW(dir: *const u16) -> i32;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn FindResourceW(m: *mut c_void, name: *const u16, kind: *const u16) -> *mut c_void;
+    fn LoadResource(m: *mut c_void, r: *mut c_void) -> *mut c_void;
+    fn SizeofResource(m: *mut c_void, r: *mut c_void) -> u32;
+    fn LockResource(r: *mut c_void) -> *const u8;
     fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
     fn GlobalLock(mem: *mut c_void) -> *mut c_void;
     fn GlobalUnlock(mem: *mut c_void) -> i32;
@@ -69,6 +75,30 @@ extern "system" {
     fn EmptyClipboard() -> i32;
     fn SetClipboardData(format: u32, mem: *mut c_void) -> *mut c_void;
     fn CloseClipboard() -> i32;
+}
+
+/// Explorer starts Dōga in the video's folder. Windows must not look there for DLLs.
+pub fn leave_video_folder() {
+    unsafe { SetDllDirectoryW([0u16].as_ptr()) };
+}
+
+/// The version inside an exe, read without running any of it.
+pub fn file_version(exe: &Path) -> Option<(u32, u32, u32)> {
+    const AS_DATA: u32 = 0x22; // LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE
+    unsafe {
+        let m = LoadLibraryExW(wide(exe.as_os_str()).as_ptr(), std::ptr::null_mut(), AS_DATA);
+        if m.is_null() {
+            return None;
+        }
+        let r = FindResourceW(m, 1 as *const u16, 16 as *const u16); // the one RT_VERSION
+        let data = if r.is_null() { std::ptr::null() } else { LockResource(LoadResource(m, r)) };
+        let bytes = if data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data, SizeofResource(m, r) as usize).to_vec() };
+        FreeLibrary(m);
+        // 40 bytes of name, then: signature, layout, version (two halves)
+        let word = |at: usize| Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?));
+        let (high, low) = (word(48)?, word(52)?);
+        (word(40)? == 0xFEEF_04BD).then_some((high >> 16, high & 0xFFFF, low >> 16))
+    }
 }
 
 #[repr(C)]

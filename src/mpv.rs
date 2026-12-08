@@ -176,13 +176,16 @@ impl Mpv {
     }
 
     /// A "video" can really be a list of web addresses, and opening it would contact them. FFmpeg
-    /// may only read files, and the formats that fetch other files (web streams) are left out.
+    /// may only read files, and the formats that fetch other files (web streams) are left out. So are
+    /// the two whose "videos" are scripts that run.
     fn stay_offline(&self) {
         const FILES: &str = "file,fd,data,crypto";
+        // mpv's own downloader goes past FFmpeg's limits.
+        self.set_prop("curl-enabled", "no");
         self.set_prop("stream-lavf-o", &format!("protocol_whitelist=%{}%{FILES}", FILES.len()));
         let mut o = format!("protocol_whitelist=%{}%{FILES}", FILES.len());
         let all = self.get_prop("demuxer-lavf-list").unwrap_or_default();
-        let ok: Vec<&str> = all.split(',').filter(|f| !matches!(*f, "" | "hls" | "applehttp" | "dash" | "concat" | "imf" | "sdp" | "rtsp" | "rtp" | "sap")).collect();
+        let ok: Vec<&str> = all.split(',').filter(|f| !matches!(*f, "" | "hls" | "applehttp" | "dash" | "concat" | "imf" | "sdp" | "rtsp" | "rtp" | "sap" | "avisynth" | "vapoursynth")).collect();
         if !ok.is_empty() {
             let ok = ok.join(",");
             o += &format!(",format_whitelist=%{}%{ok}", ok.len());

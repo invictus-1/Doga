@@ -113,6 +113,7 @@ local cfg = {
   display = '',           -- monitor the window was last on (applied by the host at launch)
   series_tracks = true,   -- the audio and subtitles picked in one episode follow to the rest
   ontop = false,          -- keep the window above other windows
+  web_streams = false,    -- playlists opened by hand may play from the internet
   recents = true,         -- list Continue and Recent on the start screen
   cw_backup = true,       -- Continue watching: Clear keeps a copy first (under Previous)
   cw_sort = 'recent',     -- Continue watching order: 'recent' | 'name' | 'left'
@@ -129,7 +130,7 @@ local function save_settings()
     volume_mode = cfg.volume_mode, audio_device = cfg.audio_device, keys = cfg.keys,
     audio_delay = cfg.audio_delay, display = cfg.display,
     series_tracks = cfg.series_tracks, ontop = cfg.ontop, recents = cfg.recents,
-    cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
+    web_streams = cfg.web_streams, cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
   })
 end
 
@@ -751,6 +752,7 @@ local thumbs = { path = nil, map = {}, requested = nil, shown = nil }
 -- Android: a video another app only lends as a handle ("fdclose://57"). Opening it a second time
 -- would close it under the player, and the number says nothing about which video it is.
 function st.handle(path) return path and path:match('^fd') ~= nil end
+function st.web(path) return path and path:lower():match('^https?://') ~= nil end
 
 local function thumb_step() return math.max(1, st.dur / 300) end
 
@@ -2224,6 +2226,11 @@ local function section_rows(name)
     rows[#rows + 1] = lang_line('audio')
     rows[#rows + 1] = lang_line('sub')
     rows[#rows + 1] = row('Same tracks for a whole series', 'The audio and subtitles you pick follow to the next episodes', onoff('series_tracks'))
+    if not OPT.android then
+      rows[#rows + 1] = row('Web streams', cfg.web_streams
+        and 'Dōga connects to the sites in playlists you open, and they see your IP address. Only open ones you trust.'
+        or 'Lets playlists you open (.m3u, .m3u8, .pls) play from the internet. Those sites then see your IP address.', onoff('web_streams'))
+    end
   elseif name == 'Subtitles' then
     rows[#rows + 1] = row('Size', 'Scales plain and styled subtitles alike', function(rx, y, clip)
       seg(clip, 'sub_scale', rx, y, { { '80%', 0.8 }, { '90%', 0.9 }, { '100%', 1.0 }, { '115%', 1.15 }, { '130%', 1.3 } }, cfg.sub_scale)
@@ -2536,7 +2543,7 @@ end)
 ---------------------------------------------------------------------------
 local function remember()
   local g = st.last_good
-  if not g or not g.path or not g.dur or g.dur <= 0 then return end
+  if not g or not g.path or not g.dur or g.dur <= 0 or st.web(g.path) then return end
   local entry = { path = g.path, pos = g.pos, dur = g.dur, watched = g.pos / g.dur > 0.92, t = os.time() }
   if g.path == st.hide_path then entry.hide = true end
   if g.path == st.cw_hide_path then entry.cw_hide = true end
@@ -2552,33 +2559,81 @@ end
 -- is over starts from the beginning next time.
 function st.keep_place()
   local path = mp.get_property('path')
-  if not cfg.resume or not path or st.handle(path) then return end
+  if not cfg.resume or not path or st.handle(path) or st.web(path) then return end
   local p, d = mp.get_property_number('time-pos'), mp.get_property_number('duration')
   if not (p and d and d > 0) then return end
   local over = st.finished or mp.get_property_bool('eof-reached') or d - p < math.min(60, d * 0.02)
   mp.command(over and 'delete-watch-later-config' or 'write-watch-later-config')
 end
 mp.add_hook('on_unload', 50, function() st.keep_place() end)
--- A file that is really a list may only lead to files on this PC or the home network: opening a
--- \\server elsewhere would send it the Windows sign-in. (Web addresses are off in the engine.)
+-- A playlist may only lead to files on this PC or the home network: opening a \\server elsewhere
+-- would send it the Windows sign-in. (Web addresses are off in the engine.)
 function st.leads_away(path, list)
-  if not list or list == '' or list:find('^[/\\][/\\]') then return false end
-  if path:find('^%a[%w+.-]+://') then
-    return not (path:find('^file:///%a:[/\\]') or (path:find('^archive://') and not path:find('[/\\][/\\]', 11)))
-  end
-  if path:find('^[/\\]%?%?[/\\]') then return true end
+  if not list or list == '' then return false end
+  -- a file in an archive: where the archive is, with %5C and the like spelled out
+  local zip = path:match('^archive://([^|]*)')
+  if zip then return st.leads_away(zip:gsub('%%(%x%x)', function(h) return string.char(tonumber(h, 16)) end), list) end
+  if path:find('^%a[%w+.-]+://') then return not path:find('^file:///%a:[/\\]') end
+  if path:find('^[/\\]%?%?') then return true end
   local host = path:match('^[/\\][/\\]([^/\\]*)')
   if not host then return false end
   host = host:lower()
+  if host:find('^%w') and host == (list:match('^[/\\][/\\]([^/\\]*)') or ''):lower() then return false end -- where the list itself is
   local a, b = host:match('^(%d+)%.(%d+)%.%d+%.%d+$')
   a, b = tonumber(a), tonumber(b)
   if a then return not (a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)) end
   if host:find('%.local$') or host:find('%.lan$') or host:find('%.home$') then return host:find('[^%w.-]') ~= nil end
   return not host:find('^%a[%w_-]*$')
 end
+-- Files can't refer to other files (access-references is off), or a "video" that is really a list
+-- could lead anywhere unseen. Allowed again, each read only as what it says it is: playlists, archives
+-- and folders, whose entries all come past leads_away, and Matroska, whose chapters can be in other
+-- files of the same folder. Subtitles and sound beside such a file still can't lead on.
+st.LISTS = { m3u = 'playlist', m3u8 = 'playlist', pls = 'playlist', zip = 'libarchive', rar = 'libarchive', ['7z'] = 'libarchive' }
+function st.open_as(path)
+  local as = st.LISTS[(path:match('%.([%w]+)$') or ''):lower()]
+  if path:find('^%a[%w+.-]+://') then return nil end
+  local info = utils.file_info(path)
+  if info and info.is_dir then return 'directory' end
+  if as then return as end
+  local f = io.open(path, 'rb')
+  local head = f and f:read(4)
+  if f then f:close() end
+  return head == '\26\69\223\163' and 'mkv' or nil
+end
+-- Web streams (Settings › Playback): only from a playlist opened by hand, and what comes from there
+-- can't reach back into this PC: the engine may use the web for it, and no files.
+st.hand = {}
+function st.open_web()
+  local FROM = 'http,https,tcp,tls,crypto,data,httpproxy'
+  local allow = string.format('protocol_whitelist=%%%d%%%s', #FROM, FROM)
+  local ok = {}
+  for _, f in ipairs(mp.get_property_native('demuxer-lavf-list') or {}) do
+    if not f:find('^concat') and not ({ imf = 1, sdp = 1, rtsp = 1, rtp = 1, sap = 1, avisynth = 1, vapoursynth = 1 })[f] then ok[#ok + 1] = f end
+  end
+  ok = table.concat(ok, ',')
+  -- a stream is a list of its pieces; only FFmpeg reads it, within those limits
+  mp.set_property('file-local-options/access-references', 'yes')
+  mp.set_property('file-local-options/demuxer', 'lavf')
+  mp.set_property('file-local-options/stream-lavf-o', allow)
+  mp.set_property('file-local-options/demuxer-lavf-o', allow .. string.format(',format_whitelist=%%%d%%%s', #ok, ok))
+end
 mp.add_hook('on_load', 40, function()
-  st.blocked = st.leads_away(mp.get_property('path') or '', mp.get_property('playlist-path'))
-  if st.blocked then mp.set_property('stream-open-filename', 'not-allowed://') end
+  local path, list = mp.get_property('path') or '', mp.get_property('playlist-path') or ''
+  st.blocked = nil
+  if st.web(path) and st.hand[list] then
+    if cfg.web_streams then return st.open_web() end
+    st.blocked = 'It plays from the internet. Settings › Playback › Web streams allows that.'
+  elseif st.leads_away(path, list) then
+    st.blocked = 'It leads to another computer or website. Dōga only plays files.'
+  end
+  if st.blocked then return mp.set_property('stream-open-filename', 'not-allowed://') end
+  local as = st.open_as(path)
+  if not as then return end
+  if as == 'playlist' and list == '' and not OPT.android then st.hand[path] = true end
+  for k, v in pairs({ ['access-references'] = 'yes', demuxer = as, ['sub-demuxer'] = 'lavf', ['audio-demuxer'] = 'lavf', ['cover-art-auto'] = 'no' }) do
+    mp.set_property('file-local-options/' .. k, v)
+  end
 end)
 mp.add_hook('on_load', 50, function()
   if st.handle(mp.get_property('path')) then mp.set_property('file-local-options/resume-playback', 'no') end
@@ -4390,7 +4445,7 @@ mp.register_event('end-file', function(e)
   for _, it in ipairs(st.playlist) do
     if it.id == e.playlist_entry_id then name = basename(it.filename) end
   end
-  st.error = { file = name or 'this file', msg = st.blocked and 'It leads to another computer or website. Dōga only plays files.' or friendly_error(e.file_error) }
+  st.error = { file = name or 'this file', msg = st.blocked or friendly_error(e.file_error) }
   msg.info('could not play', st.error.file, '-', e.file_error or '', '->', st.error.msg)
   osd('info', 'Couldn’t play', st.error.file, nil, { off = true })
   render()

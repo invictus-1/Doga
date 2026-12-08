@@ -277,6 +277,11 @@ pub fn spawn_install(m: Arc<Mpv>) {
         if std::fs::write(&path, &exe).is_err() {
             return fail(&m, "couldn't save the installer");
         }
+        // The signature says who made it, not when: an old setup must not come back as a new one.
+        if sys::file_version(&path) != parse_version(&rel.version) {
+            let _ = std::fs::remove_file(&path);
+            return fail(&m, "it isn't the version it says it is, so nothing was installed");
+        }
         if std::env::var_os("DOGA_UPDATE_DRYRUN").is_some() {
             return notify(&m, &["verified", &rel.version]);
         }
@@ -328,6 +333,17 @@ pub fn sign(file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_version_inside() {
+        assert_eq!(sys::file_version(Path::new(r"C:\Windows\System32\notepad.exe")).map(|v| v.0), Some(10));
+        assert_eq!(sys::file_version(Path::new("Cargo.toml")), None);
+        // The setups made here: the old one says what it is, whatever a release calls it.
+        let setup = Path::new("dist/Doga-Setup-0.11.0.exe");
+        if setup.exists() {
+            assert_eq!(sys::file_version(setup), Some((0, 11, 0)));
+        }
+    }
 
     #[test]
     fn versions() {

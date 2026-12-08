@@ -103,6 +103,9 @@ pub(crate) fn start_engine(dll: &PathBuf) -> Option<Mpv> {
         ("audio-display", "no"),
         ("sub-auto", "no"),
         ("audio-file-auto", "no"),
+        // Nobody clicked these files, so whatever they are, they lead nowhere: no lists, no other files.
+        ("access-references", "no"),
+        ("cover-art-auto", "no"),
     ] {
         m.opt(k, v);
     }
@@ -117,7 +120,7 @@ pub(crate) fn video(path: &str) -> &str {
     if let Ok(f) = std::fs::File::open(path) {
         let _ = f.take(64).read_to_end(&mut head);
     }
-    if is_text(&head) { "not-a-video://" } else { path }
+    if is_text(&head) || path.starts_with("http") { "not-a-video://" } else { path }
 }
 
 fn is_text(head: &[u8]) -> bool {
