@@ -4,6 +4,8 @@ A video player for Windows and Android that plays the file exactly as it was mad
 
 ![Dōga playing an episode in the Nightshade theme, with the controls and the playlist panel open](docs/screenshots/player.png)
 
+**Want the whole suite?** [Get Seikatsu](https://github.com/invictus-1/Seikatsu/releases/latest): one installer for every app, and it keeps them up to date.
+
 - **Engine:** libmpv (`gpu-next` / libplacebo on D3D11), the same engine as mpv.
 - **Host:** a small Rust program with no dependencies (`src/`). It loads libmpv, applies the fidelity settings, fills the playlist with the opened file's series, and owns the Open dialog.
 - **Scrub thumbnails:** `src/thumbs.rs`. A second, hidden libmpv instance (no window, no audio, created on first hover) decodes only the nearest keyframe, scales it to preview size and hands the UI a memory pointer. The hovered position goes first, and neighbouring slots fill in while idle. The main video never waits on it.
@@ -19,6 +21,10 @@ Hovering the seek bar shows the frame, chapter and time at that spot. The badge 
 Right-click for everything else: tracks, subtitle delay, speed, theme. The "Skip opening" button appears when an opening chapter starts.
 
 ![Carbon theme: the right-click menu with the Subtitles submenu open, and the Skip opening button](docs/screenshots/menu.png)
+
+The Library shows every video from the folders you added.
+
+![Glacier theme: the Library, with a picture for each episode, watched ticks and how far a started one got](docs/screenshots/library.png)
 
 Settings open over the video (**Ctrl+,**).
 
@@ -58,10 +64,10 @@ The video in these pictures is a set of test clips drawn for this page.
 
 Open with right-click › Settings… or **Ctrl+,**. The video keeps playing dimmed behind it.
 
-- **General:** theme; resume where you stopped; build the playlist from the folder; the Skip opening/ending button; recent files on the start screen; whether Clear in Continue watching keeps a backup.
-- **Playback:** seek step for ← → (3–30 s); hardware decoding (the picture is identical either way); your preferred audio and subtitle languages, with Clear.
+- **General:** theme; resume where you stopped; build the playlist from the folder; the Skip opening/ending button; recent files on the start screen; whether Clear in Continue watching keeps a backup; always on top; the screenshots folder.
+- **Playback:** seek step for ← → (3–30 s); hardware decoding (the picture is identical either way); your preferred audio and subtitle languages, with Clear; the same tracks for a whole series.
 - **Subtitles:** size (80–130%); whether dialogue moves above the controls.
-- **Audio:** volume on launch (remember or always 100%); output device.
+- **Audio:** volume on launch (remember or always 100%); audio delay; output device.
 - **Hotkeys:** click a key, press the new one, Esc cancels. A key that's already taken moves over, and the old action shows "—". Reset all brings back the defaults.
 - **About:** version and engine versions; update status with Check now and Daily/Never; the settings folder; GitHub and licenses.
 
@@ -175,6 +181,12 @@ Settings, resume positions, recent files, the tracks picked per series (`series.
 ## Series detection
 
 When you open one file, Dōga lists the other videos in its folder that are the same series: same name, with only the episode number or letter changing. `Anime 1`, `Anime 2`, `Anime 3` join; `Car 5` doesn't. Bracket tags like `[SubsPlease]`, `(1080p)` and `[A1B2C3D4]` are ignored, and when a name has several numbers, the one that changes across the folder is the episode. Tests are in `src/series.rs` (`cargo test`).
+
+## Part of the 生活 Suite
+
+<a href="https://github.com/invictus-1/Seikatsu/releases/latest"><img src="https://raw.githubusercontent.com/invictus-1/Seikatsu/main/docs/banner.svg" width="100%" alt="Seikatsu: one home for the whole suite"></a>
+
+Dōga is one of the apps in the 生活 Suite. [**Seikatsu**](https://github.com/invictus-1/Seikatsu/releases/latest) is the hub: pick the apps you want, install them together, and update them all from one window. [See the whole suite](https://github.com/invictus-1/Seikatsu).
 
 ## Licence
 
