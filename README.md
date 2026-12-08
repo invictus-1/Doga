@@ -119,6 +119,8 @@ Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invi
 - "Open with" registration for video files (Windows then asks you to confirm Dōga in Default apps),
 - an entry in Settings › Apps. Uninstalling there removes exactly what setup created and keeps your settings in `%APPDATA%\Doga`.
 
+The installer is not code-signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
+
 **Portable:** each release also has `Doga-<version>-portable.zip`. Unzip it anywhere (a USB stick is fine) and run `doga.exe`: nothing is installed. The `portable.txt` beside the exe makes Dōga keep its settings, resume positions and recent files in a `data` folder there instead of `%APPDATA%`. A portable copy doesn't update itself; "Check now" opens the download page, and you replace `doga.exe`, `libmpv-2.dll` and the `ui` folder.
 
 ### Android
