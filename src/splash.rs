@@ -91,11 +91,6 @@ extern "system" {
     fn GetModuleHandleW(n: *const u16) -> *mut c_void;
 }
 
-#[link(name = "dwmapi")]
-extern "system" {
-    fn DwmSetWindowAttribute(h: Hwnd, attr: u32, v: *const c_void, n: u32) -> i32;
-}
-
 const WS_OVERLAPPEDWINDOW: u32 = 0x00CF_0000;
 const WM_PAINT: u32 = 0x000F;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -173,8 +168,7 @@ impl Splash {
             if hwnd.is_null() {
                 return None;
             }
-            let dark: i32 = 1;
-            DwmSetWindowAttribute(hwnd, 20, &dark as *const i32 as *const c_void, 4); // immersive dark mode
+            crate::title_bar::paint(hwnd, BG);
             ShowWindow(hwnd, 5);
             UpdateWindow(hwnd);
             Some(Splash(hwnd))

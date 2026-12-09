@@ -34,6 +34,7 @@ local function set_theme(i)
   theme_i = ((i - 1) % #THEMES) + 1
   TH = THEMES[theme_i]
   T = K.colors(theme_i)
+  if not OPT.android then mp.commandv('script-message-to', 'main', 'doga-title-bar', TH.c.surface0) end
 end
 set_theme(1)
 

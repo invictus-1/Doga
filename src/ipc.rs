@@ -94,6 +94,7 @@ extern "system" {
 }
 
 const HWND_MESSAGE: isize = -3;
+const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_TAKE_DROPS: u32 = 0x8000 + 0x44; // WM_APP + 'D'
@@ -236,6 +237,12 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
             DragFinish(drop);
             send(Event::Drop(pt[0], pt[1], files));
             0
+        }
+        // Windows switched between light and dark: the engine's title bar went along
+        WM_SETTINGCHANGE => {
+            let r = CallWindowProcW(prev, h, m, w, l);
+            crate::title_bar::refresh();
+            r
         }
         _ => CallWindowProcW(prev, h, m, w, l),
     }

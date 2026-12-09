@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::mpv::{Ev, Mpv};
 use crate::pack::Payload;
-use crate::{series, sys, win};
+use crate::{series, sys, title_bar, win};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Doga";
 const PROGID: &str = "Doga.Video";
@@ -148,6 +148,7 @@ pub fn run_installer(pl: Payload) {
             yn(!std::env::args_os().any(|a| a == "--no-open"))
         ),
     );
+    title_bar::set("0b0912"); // Nightshade, until the script names the theme's
     if let Err(e) = mpv.initialize() {
         win::message_box("Dōga Setup", &format!("Could not start:\n{e}"));
         drop(mpv);
@@ -202,6 +203,7 @@ pub fn run_installer(pl: Payload) {
                     let _ = std::process::Command::new(exe).spawn();
                     let _ = mpv.command(&["quit"]);
                 }
+                Some("setup-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
                 Some("setup-default-apps") => sys::shell_open("ms-settings:defaultapps"),
                 _ => {}
             },
@@ -440,13 +442,21 @@ pub fn run_uninstaller(args: &[String]) {
             return;
         }
     };
+    remove(&dir);
+    // This copy can't delete itself. Seikatsu clears away what has this name.
+    if me.starts_with(std::env::temp_dir()) {
+        let _ = std::fs::rename(&me, me.with_file_name(format!("doga-uninstalled-{}.tmp", std::process::id())));
+    }
+}
+
+fn remove(dir: &Path) {
     // Only ever remove a folder the installer made, and that Windows lists as Dōga's.
     let same = |a: &Path, b: &Path| {
         let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
         norm(a) == norm(b)
     };
     let registered = sys::reg_get_str(UNINSTALL_KEY, "InstallLocation").map(PathBuf::from);
-    if !dir.join(MARKER).is_file() || registered.as_deref().is_some_and(|r| !same(r, &dir)) {
+    if !dir.join(MARKER).is_file() || registered.as_deref().is_some_and(|r| !same(r, dir)) {
         sys::info("Dōga", &format!("{} doesn't look like a Dōga installation, so nothing was removed.", dir.display()));
         return;
     }

@@ -18,6 +18,7 @@ mod setup;
 mod splash;
 mod sys;
 mod thumbs;
+mod title_bar;
 mod update;
 mod win;
 
@@ -233,6 +234,7 @@ fn run_player() {
                 Some("doga-update-check") => update::spawn_check_now(mpv.clone(), data.clone()),
                 Some("doga-open-data") => sys::shell_open(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),
+                Some("doga-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
                 // off the event loop: the folder may be on a drive that has to wake up first
                 Some("doga-next") => {
                     if let Some(p) = args.get(1).cloned() {

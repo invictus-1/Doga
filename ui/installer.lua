@@ -41,6 +41,7 @@ local theme_i = read_theme()
 local TH = K.THEMES[theme_i]
 local T = K.colors(theme_i)
 mp.set_property('background-color', '#' .. TH.c.surface0)
+mp.commandv('script-message-to', 'main', 'setup-title-bar', TH.c.surface0)
 
 local st = {
   w = 0, h = 0, s = 1, mx = -1, my = -1,
