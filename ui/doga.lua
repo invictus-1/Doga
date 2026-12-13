@@ -1286,7 +1286,6 @@ function st.draw_ended(vis, now)
   if st.idle or st.demo_idle then -- on the start screen under what may stand at the top left
     local u = math.min(st.w / 1280, st.h / 720)
     x, y = 42 * u, math.max(28 * u + 40 * s, 74 * u + (st.update and 44 * s or 0), (st.lib_bottom or 0) + 8 * s)
-    if st.error then y = math.max(y, 28 * u + math.max(40 * s, (st.update and 100 or 46) * u) + 84 * s) end
   elseif st.resumed_y(vis, now) then
     y = y - bh - 8 * s
   end
@@ -1304,23 +1303,8 @@ local function friendly_error(err)
   if e:find('unrecognized') or e:find('format') then return 'This isn\'t a format Dōga can read, or the file is damaged.', 'format' end
   if e:find('loading failed') or e:find('open') then return 'The file couldn\'t be opened. It may be missing, damaged or still downloading.', 'open' end
   if e:find('no audio or video') or e:find('nothing to play') then return 'The file has no video or audio that can be played.', 'format' end
-  if e:find('denied') or e:find('permission') then return 'Windows didn\'t allow Dōga to read this file.', 'open' end
+  if e:find('denied') or e:find('permission') then return (OPT.android and 'Android' or 'Windows') .. ' didn\'t allow Dōga to read this file.', 'open' end
   return 'Playback failed (' .. (err ~= '' and err or 'unknown error') .. ').'
-end
-
-local function draw_error_card(x, y, maxw)
-  local er = st.error
-  if not er then return end
-  local s = st.s
-  local title = 'Couldn’t play “' .. er.file .. '”'
-  local w = math.min(maxw, math.max(text_w(title, 15 * s), text_w(er.msg, 13 * s)) + 56 * s)
-  local h = 72 * s
-  fill(cut(x, y, w, h, 8 * s), T.surface1)
-  stroke(cut(x, y, w, h, 8 * s), T.danger, 1.5 * s)
-  fill(diamond(x + 22 * s, y + 26 * s, 5 * s), T.danger)
-  txt(x + 38 * s, y + 26 * s, fit(title, w - 56 * s, 15 * s), { size = 15, weight = 600 })
-  txt(x + 38 * s, y + 50 * s, fit(er.msg, w - 56 * s, 13 * s), { size = 13, color = T.muted })
-  zone('error-card', x, y, w, h)
 end
 
 local function draw_osd(now)
@@ -1459,9 +1443,6 @@ local function draw_idle(vw)
   zone('idle-open', gx, l2 - isz * s - 6 * s, text_w(instr, isz * s), isz * s + 12 * s)
   local by = h - 64 * u
 
-  -- the last file couldn't be played
-  if st.error then draw_error_card(42 * u, math.max(28 * u + 40 * s, 28 * u + (st.update and 100 or 46) * u), vw * 0.5) end
-
   -- a newer Dōga is out: one quiet chip, top-left
   if st.update then
     local label = st.update.state == 'downloading' and string.format('Downloading %s… %d%%', st.update.version, st.update.pct or 0)
@@ -1487,7 +1468,6 @@ local function draw_idle(vw)
       dx, dy = vw - 28 * u, bh + 30 * u
       lib_bottom = dy + dh
     end
-    st.lib_bottom = lib_bottom -- the notice about the last time goes under it
     local da = 255 - K.span(t, 0.95, 1.3) * 255
     for _, b in ipairs({ { 'directories', 'Directories', 'open' }, { 'library', 'Library', 'play' } }) do
       local dw = text_w(b[2], 13 * s) + 52 * s
@@ -1499,6 +1479,16 @@ local function draw_idle(vw)
       txt(dx + 37 * s, dy + dh / 2, b[2], { size = 13, weight = 600, alpha = da })
       zone('lib-open', dx - 4 * s, dy - 4 * s, dw + 8 * s, dh + 8 * s, { tab = b[1] })
       dx = dx - 8 * s
+    end
+    -- the last file couldn't be played: beside the cover, or upright under these buttons over the full width
+    st.lib_bottom = lib_bottom -- the notice about the last time goes under both
+    if st.error and lib_bottom > 0 and h > vw then
+      lib_bottom = st.draw_error_card(28 * u, lib_bottom + 8 * s, vw - 56 * u)
+      st.lib_bottom = lib_bottom
+    elseif st.error then
+      local ey = 74 * u + (st.update and 44 * s or 0) -- under the top-left label and the chip
+      if lib_bottom == 0 then ey = math.max(ey, 28 * u + 40 * s) end -- and the buttons
+      st.lib_bottom = math.max(lib_bottom, st.draw_error_card(42 * u, ey, vw * 0.5))
     end
   end
 
@@ -2155,6 +2145,22 @@ local function wrap(text, maxw, px, n, mono)
   end
   lines[#lines + 1] = fit(cur, maxw, px, mono)
   return lines
+end
+
+-- The last file couldn't be played. Returns the card's bottom edge.
+function st.draw_error_card(x, y, maxw)
+  local er, s = st.error, st.s
+  local title = 'Couldn’t play “' .. er.file .. '”'
+  local w = math.min(maxw, math.max(text_w(title, 15 * s), text_w(er.msg, 13 * s)) + 56 * s)
+  local lines = wrap(er.msg, w - 56 * s, 13 * s, 4)
+  local h = (54 + 18 * #lines) * s
+  fill(cut(x, y, w, h, 8 * s), T.surface1)
+  stroke(cut(x, y, w, h, 8 * s), T.danger, 1.5 * s)
+  fill(diamond(x + 22 * s, y + 26 * s, 5 * s), T.danger)
+  txt(x + 38 * s, y + 26 * s, fit(title, w - 56 * s, 15 * s), { size = 15, weight = 600 })
+  for i, l in ipairs(lines) do txt(x + 38 * s, y + (32 + 18 * i) * s, l, { size = 13, color = T.muted }) end
+  zone('error-card', x, y, w, h)
+  return y + h
 end
 
 st.slim = setmetatable({}, { __mode = 'k' }) -- On/Off switches: they leave the description more room
