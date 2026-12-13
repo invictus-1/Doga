@@ -77,7 +77,7 @@ pub fn system_libraries_only() {
 
 pub fn load_library(path: &Path) -> Option<Hmodule> {
     let w = wide(path.as_os_str());
-    let h = unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) };
+    let h = crate::trouble::quietly(|| unsafe { LoadLibraryExW(w.as_ptr(), std::ptr::null_mut(), LOAD_WITH_ALTERED_SEARCH_PATH) });
     (!h.is_null()).then_some(h)
 }
 

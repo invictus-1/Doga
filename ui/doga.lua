@@ -17,6 +17,7 @@ local OPT = {
   version = mp.get_opt('doga-version') or '',
   settings = mp.get_opt('doga-settings') == 'yes', -- started with --settings: open that page
   portable = mp.get_opt('doga-portable') == 'yes', -- running from an unzipped folder (no installer)
+  ended = mp.get_opt('doga-ended') == 'yes', -- the last run ended without closing
   android = mp.get_opt('doga-platform') == 'android',
   scale = tonumber(mp.get_opt('doga-scale') or ''), -- Android: the screen's density (mpv can't see it there)
 }
@@ -70,11 +71,14 @@ do
   end
 end
 
+-- For the problem log: one of the fixed words the host knows (src/trouble.rs), never a name or a text.
+function st.problem(word) mp.commandv('script-message-to', 'main', 'doga-problem', word) end
+
 local function parse_file(p)
   local f, _, code = io.open(p, 'rb')
   if not f then return nil, code ~= 2 end -- 2: there is none. Anything else (a backup program holds it) is not "deleted"
   local s = f:read('*a'); f:close()
-  return (utils.parse_json(s)), true
+  return s and (utils.parse_json(s)), true -- no s: the disk couldn't read it
 end
 local function read_json(p)
   if not p then return nil end
@@ -84,6 +88,7 @@ local function read_json(p)
   -- before it. (A file that was simply deleted stays deleted: that is how settings are reset.)
   local tmp, has_tmp = parse_file(p .. '.tmp')
   if not there and not has_tmp then return nil end
+  st.problem('load')
   return tmp or (parse_file(p .. '.bak'))
 end
 -- Never leaves the file half-written: the new one is written beside it and swapped in, and the
@@ -91,12 +96,14 @@ end
 local function write_json(p, t)
   if not p then return end
   local s = utils.format_json(t); if not s then return end
-  local f = io.open(p .. '.tmp', 'wb'); if not f then return end
+  local f = io.open(p .. '.tmp', 'wb'); if not f then st.problem('save'); return end
   local ok = f:write(s)
   ok = f:close() and ok -- a full disk only shows here
-  if not ok then os.remove(p .. '.tmp'); return end
+  if not ok then os.remove(p .. '.tmp'); st.problem('save'); return end
   os.remove(p .. '.bak'); os.rename(p, p .. '.bak')
-  return os.rename(p .. '.tmp', p)
+  ok = os.rename(p .. '.tmp', p)
+  if not ok then st.problem('save') end
+  return ok
 end
 -- Everything the Settings page edits. Defaults are what Dōga does out of the box.
 local cfg = {
@@ -444,7 +451,7 @@ do
 end
 
 ---------------------------------------------------------------------------
--- Playlist helpers (index token + clean title, mirrors src/series.rs)
+-- Playlist helpers (index token + clean title, mirrors src/folder.rs)
 ---------------------------------------------------------------------------
 local TAGS = {}
 for _, t in ipairs({ '2160p', '1440p', '1080p', '1080i', '720p', '576p', '480p', '360p', '4k', 'uhd', 'hdr', 'hdr10', 'hdr10+', 'dovi',
@@ -1266,13 +1273,38 @@ local function draw_resumed(vw, vis, now)
   zone('start-over', x, y, bw, bh)
 end
 
--- A file that couldn't be played: say which one and why, in plain words.
+-- "Dōga didn't close properly last time", for a while after the next start. A click opens Problems.
+function st.draw_ended(vis, now)
+  if not st.ended_until or now > st.ended_until then return end
+  local s = st.s
+  local lead, action = 'Dōga didn’t close properly last time', 'See Problems'
+  local w1, w2 = text_w(lead, 14 * s), text_w(action, 14 * s)
+  if w1 + w2 + 76 * s > st.w then lead, action = fit(lead, st.w - 84 * s, 14 * s), '' end -- a narrow window
+  w1, w2 = text_w(lead, 14 * s), action == '' and 0 or w2 + 16 * s
+  local bw, bh = w1 + w2 + 36 * s, 44 * s
+  local x, y = 24 * s, (vis and (st.vh - st.bar_h() * s - 16 * s) or (st.vh - 32 * s)) - bh
+  if st.idle or st.demo_idle then -- on the start screen under what may stand at the top left
+    local u = math.min(st.w / 1280, st.h / 720)
+    x, y = 42 * u, math.max(28 * u + 40 * s, 74 * u + (st.update and 44 * s or 0), (st.lib_bottom or 0) + 8 * s)
+    if st.error then y = math.max(y, 28 * u + math.max(40 * s, (st.update and 100 or 46) * u) + 84 * s) end
+  elseif st.resumed_y(vis, now) then
+    y = y - bh - 8 * s
+  end
+  local hov = within(x, y, bw, bh)
+  fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.surface1)
+  stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
+  txt(x + 18 * s, y + bh / 2, lead, { size = 14 })
+  txt(x + 18 * s + w1 + 16 * s, y + bh / 2, action, { size = 14, weight = 600, color = T.accentBright })
+  zone('ended', x, y, bw, bh)
+end
+
+-- A file that couldn't be played: say which one and why, in plain words. Also the problem log's word.
 local function friendly_error(err)
   local e = (err or ''):lower()
-  if e:find('unrecognized') or e:find('format') then return 'This isn\'t a format Dōga can read, or the file is damaged.' end
-  if e:find('loading failed') or e:find('open') then return 'The file couldn\'t be opened. It may be missing, damaged or still downloading.' end
-  if e:find('no audio or video') or e:find('nothing to play') then return 'The file has no video or audio that can be played.' end
-  if e:find('denied') or e:find('permission') then return 'Windows didn\'t allow Dōga to read this file.' end
+  if e:find('unrecognized') or e:find('format') then return 'This isn\'t a format Dōga can read, or the file is damaged.', 'format' end
+  if e:find('loading failed') or e:find('open') then return 'The file couldn\'t be opened. It may be missing, damaged or still downloading.', 'open' end
+  if e:find('no audio or video') or e:find('nothing to play') then return 'The file has no video or audio that can be played.', 'format' end
+  if e:find('denied') or e:find('permission') then return 'Windows didn\'t allow Dōga to read this file.', 'open' end
   return 'Playback failed (' .. (err ~= '' and err or 'unknown error') .. ').'
 end
 
@@ -1455,6 +1487,7 @@ local function draw_idle(vw)
       dx, dy = vw - 28 * u, bh + 30 * u
       lib_bottom = dy + dh
     end
+    st.lib_bottom = lib_bottom -- the notice about the last time goes under it
     local da = 255 - K.span(t, 0.95, 1.3) * 255
     for _, b in ipairs({ { 'directories', 'Directories', 'open' }, { 'library', 'Library', 'play' } }) do
       local dw = text_w(b[2], 13 * s) + 52 * s
@@ -2058,7 +2091,7 @@ local function start_capture(id)
 end
 
 -- The page ------------------------------------------------------------------
-local SECTIONS = { 'General', 'Playback', 'Subtitles', 'Audio', 'Hotkeys', 'About' }
+local SECTIONS = { 'General', 'Playback', 'Subtitles', 'Audio', 'Hotkeys', 'Problems', 'About' }
 local ENGINE = {}
 
 open_settings = function(section)
@@ -2066,6 +2099,7 @@ open_settings = function(section)
   st.settings = { section = section or (st.settings and st.settings.section) or 'General', scroll = 0 }
   ENGINE.mpv = ENGINE.mpv or (mp.get_property('mpv-version') or ''):gsub('^mpv ', '')
   ENGINE.ffmpeg = ENGINE.ffmpeg or mp.get_property('ffmpeg-version') or ''
+  if st.settings.section == 'Problems' then st.ended_until = nil; st.ask_problems() end
   render()
 end
 local function close_settings() stop_capture(); st.settings = nil; render() end
@@ -2109,17 +2143,17 @@ local ONOFF = { { 'On', true }, { 'Off', false } }
 -- Each section returns rows: { h = height, draw = function(x, y, w, clip) }
 -- ctrl_w: how much room (css px) the control on the right needs; the description gets the rest
 -- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
-local function wrap(text, maxw, px, n)
+local function wrap(text, maxw, px, n, mono)
   local lines, cur = {}, ''
   for word in text:gmatch('%S+') do
     local try = cur == '' and word or (cur .. ' ' .. word)
-    if cur ~= '' and #lines < n - 1 and text_w(try, px) > maxw then
+    if cur ~= '' and #lines < n - 1 and text_w(try, px, mono) > maxw then
       lines[#lines + 1] = cur; cur = word
     else
       cur = try -- the last line takes the rest and is cut below
     end
   end
-  lines[#lines + 1] = fit(cur, maxw, px)
+  lines[#lines + 1] = fit(cur, maxw, px, mono)
   return lines
 end
 
@@ -2164,7 +2198,100 @@ local function lang_line(kind)
     end or nil)
 end
 
+-- Problems: what went wrong, in the host's own words (src/trouble.rs). It answers every question
+-- with the whole page, which is kept in st.problems.
+function st.ask_problems(word)
+  mp.commandv('script-message-to', 'main', 'doga-problems', word or '')
+end
+-- "2026-12-13 14:05" in UTC, as the phone's own time
+function st.local_time(when)
+  local y, mo, d, h, mi = when:match('^(%d+)-(%d+)-(%d+) (%d+):(%d+)$')
+  if not y then return when end
+  -- counted by hand, because os.time() takes every time for a local one; the year starts in March,
+  -- so that the leap day comes last
+  y, mo = tonumber(y), tonumber(mo)
+  if mo > 2 then mo = mo - 3 else y, mo = y - 1, mo + 9 end
+  local days = 365 * y + math.floor(y / 4) - math.floor(y / 100) + math.floor(y / 400) + math.floor((153 * mo + 2) / 5) + d - 719469
+  return os.date('%Y-%m-%d %H:%M', days * 86400 + h * 3600 + mi * 60)
+end
+mp.register_script_message('doga-problems', function(j)
+  local d = utils.parse_json(j or '')
+  if not d then return end
+  if OPT.android then for _, p in ipairs(d.list) do p.when = st.local_time(p.when) end end
+  if d.ok then d.said = ({ clear = 'Deleted.', off = 'Deleted.', copy = 'Copied.' })[d.did]
+  elseif d.did == 'copy' then d.failed = 'It couldn’t be copied. Wait a moment and try again.'
+  else d.failed = 'That didn’t work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.' end
+  st.problems = d
+  render()
+end)
+
+function st.problem_rows()
+  local s, w, d = st.s, st.set_w, st.problems
+  local rows = {}
+  -- every line is a row of its own, so only what is in view is drawn
+  local function say(text, size, color, o)
+    o = o or {}
+    for _, l in ipairs(wrap(text, w, size * s, 99, o.mono)) do
+      rows[#rows + 1] = { h = size * 1.5, draw = function(x, y, _, clip)
+        txt(x, y + size * 0.75 * s, l, { size = size, color = T[color], weight = o.weight, mono = o.mono, extra = clip })
+      end }
+    end
+  end
+  local function gap(h, line)
+    rows[#rows + 1] = { h = h, draw = function(x, y, lw, clip)
+      if line then fill(rect(x, y + h * s / 2, lw, 1 * s), T.line, 0, clip) end
+    end }
+  end
+  gap(12)
+  say('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this ' .. (OPT.android and 'phone' or 'PC') .. ' for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.', 13, 'muted')
+  gap(8)
+  if not d then return rows end
+  if not d.kept then
+    say('This Dōga keeps no list: it runs as administrator, or another Dōga is open.', 14, 'ink')
+    return rows
+  end
+  rows[#rows + 1] = row('Keep a list of problems', 'Turning it off also deletes the list', function(rx, y, clip)
+    seg(clip, 'problems', rx, y, ONOFF, d.on)
+  end, 64, 100)
+  if d.failed then gap(10); say(d.failed, 13, 'danger') end
+  local n = #d.list
+  if n == 0 then
+    gap(14)
+    say((d.said and d.said .. ' ' or '') .. (d.on and 'The list is empty.' or 'Recording is off.'), 14, 'ink')
+    return rows
+  end
+  rows[#rows + 1] = row(n == 1 and '1 problem' or n .. ' problems', d.said or 'The report is below the list', function(rx, y, clip)
+    local w1 = sbutton(clip, 'set-problems', rx, y, 'Copy report', { word = 'copy' }, true)
+    sbutton(clip, 'set-problems', rx - w1 - 8 * s, y, 'Delete all', { word = 'clear' })
+  end, 64, 260)
+  -- up to 200 of them: worked out once for this list and width
+  if not d.rows or d.rows_w ~= w or d.rows_s ~= s then
+    local head = rows
+    rows = {}
+    gap(10)
+    for _, p in ipairs(d.list) do
+      say(p.when .. '  Dōga ' .. p.version, 11, 'muted', { mono = true })
+      say(p.place .. ': ' .. p.what, 14, 'ink', { weight = 500 })
+      say(p.fix, 13, 'muted')
+      say(p.code, 11, 'muted', { mono = true })
+      gap(18, true)
+    end
+    gap(6)
+    say('THE REPORT', 11, 'muted', { weight = 600 })
+    gap(6)
+    for l in d.report:gmatch('([^\n]*)\n') do
+      if l == '' then gap(10) else say(l, 11, 'ink', { mono = true }) end
+    end
+    gap(12)
+    d.rows, d.rows_w, d.rows_s = rows, w, s
+    rows = head
+  end
+  for _, rw in ipairs(d.rows) do rows[#rows + 1] = rw end
+  return rows
+end
+
 local function section_rows(name)
+  if name == 'Problems' then return st.problem_rows() end
   local s = st.s
   local rows = {}
   if name == 'General' then
@@ -2356,8 +2483,10 @@ local function draw_settings()
   fill(rect(px, py + 64 * s, pw, 1 * s), T.line)
   -- nav
   local nw = narrow and (pw - 24 * s) / 3 or 176 * s
+  local nh = math.min(42 * s, (ph - 84 * s) / #SECTIONS) -- closer together on a phone held sideways
+  local tabs = math.ceil(#SECTIONS / 3) * 42 * s
   for i, name in ipairs(SECTIONS) do
-    local nx, y = px + 12 * s, py + 76 * s + (i - 1) * 42 * s
+    local nx, y = px + 12 * s, py + 76 * s + (i - 1) * nh
     if narrow then nx, y = nx + (i - 1) % 3 * nw, py + 72 * s + math.floor((i - 1) / 3) * 42 * s end
     local on = S.section == name
     if on or within(nx, y, nw, 40 * s) then fill(rect(nx, y, nw, 40 * s), T.surface2) end
@@ -2368,15 +2497,15 @@ local function draw_settings()
   -- content (scrolls, clipped)
   local x0, y0, w0, h0
   if narrow then
-    fill(rect(px, py + 164 * s, pw, 1 * s), T.line)
-    x0, y0 = px + 20 * s, py + 172 * s
-    w0, h0 = pw - 40 * s, ph - 184 * s
+    fill(rect(px, py + tabs + 80 * s, pw, 1 * s), T.line)
+    x0, y0 = px + 20 * s, py + tabs + 88 * s
+    w0, h0 = pw - 40 * s, ph - tabs - 100 * s
   else
     fill(rect(px + 200 * s, py + 65 * s, 1 * s, ph - 65 * s), T.line)
     x0, y0 = px + 228 * s, py + 72 * s
     w0, h0 = pw - 256 * s, ph - 84 * s
   end
-  st.set_narrow = narrow and w0 or nil -- read by row() while the rows are built
+  st.set_w, st.set_narrow = w0, narrow and w0 or nil -- read by row() while the rows are built
   local clip = string.format('\\clip(%d,%d,%d,%d)', r(x0 - 12 * s), r(y0), r(x0 + w0 + 12 * s), r(y0 + h0))
   local rows = section_rows(S.section)
   local total = 0
@@ -2408,10 +2537,15 @@ end
 local SET_ACT = {
   ['set-close'] = close_settings,
   ['set-backdrop'] = close_settings,
-  ['set-nav'] = function(z) stop_capture(); st.settings.section = z.data.name; st.settings.scroll = 0 end,
+  ['set-nav'] = function(z)
+    stop_capture(); st.settings.section = z.data.name; st.settings.scroll = 0
+    if z.data.name == 'Problems' then st.ended_until = nil; st.ask_problems() end
+  end,
+  ['set-problems'] = function(z) st.ask_problems(z.data.word) end,
   ['set-theme'] = function(z) set_theme(z.data.i); save_settings() end,
   ['set-seg'] = function(z)
     local id, v = z.data.id, z.data.value
+    if id == 'problems' then st.ask_problems(v and 'on' or 'off'); return end
     cfg[id] = v
     if id == 'updates' then st.update_status = v and 'Checks GitHub daily' or 'Off · check by hand' end
     apply_cfg(); save_settings()
@@ -2495,6 +2629,7 @@ render = function()
     draw_skip(vw, vis, now)
     draw_resumed(vw, vis, now)
   end
+  if not st.L.on then st.draw_ended(was_visible, now) end
   if st.panel and not st.L.on then draw_panel() end
   if st.menu and st.sheet_top() and not st.idle and was_visible and not st.L.on then draw_menu(vw) end
   draw_osd(now)
@@ -2536,6 +2671,7 @@ mp.add_periodic_timer(0.25, function()
   local now = mp.get_time()
   local vis = controls_visible(now)
   if st.resumed and now > st.resumed.until_t then st.resumed = nil; render() end
+  if st.ended_until and now > st.ended_until then st.ended_until = nil; render() end
   if vis ~= was_visible or (st.osd and now > st.osd_until and now < st.osd_until + 0.3) then render() end
 end)
 
@@ -3938,6 +4074,7 @@ local ACTIONS = {
   update = function() start_update() end,
   ['start-over'] = function() st.resumed = nil; mp.commandv('seek', 0, 'absolute') end,
   ['error-card'] = function() st.error = nil end,
+  ['ended'] = function() open_settings('Problems') end,
   skip = function(z)
     local nxt = st.chapters[z.data.i + 2]
     if nxt then
@@ -4200,7 +4337,10 @@ local function screenshot(mode)
   local r = mp.command_native({ 'screenshot', mode })
   local name = type(r) == 'table' and r.filename and basename(r.filename)
   if name then osd('open', 'Screenshot', name, 'Pictures › Dōga')
-  else osd('open', 'Screenshot', 'couldn\'t be saved', nil, { off = true }) end
+  else
+    if mp.get_property('video-params/w') then st.problem('shot') end -- sound only has no picture to save
+    osd('open', 'Screenshot', 'couldn\'t be saved', nil, { off = true })
+  end
 end
 mp.add_key_binding(nil, 'screenshot', function() screenshot('video') end)
 mp.add_key_binding(nil, 'screenshot-subs', function() screenshot('subtitles') end)
@@ -4300,16 +4440,6 @@ mp.register_script_message('doga-files', function(v)
 end)
 if OPT.android then mp.commandv('script-message-to', 'main', 'doga-files-query') end
 local function obs(name, kind, fn) mp.observe_property(name, kind, function(_, v) fn(v); request_render() end) end
-
-if OPT.android then
-  -- phones vary a lot: the log says how smooth each video played, to check against
-  mp.observe_property('eof-reached', 'bool', function(_, v)
-    if not v then return end
-    msg.info(string.format('smoothness: %s frames dropped, %s dropped by the decoder, %s late; decoder %s',
-      mp.get_property('frame-drop-count', '?'), mp.get_property('decoder-frame-drop-count', '?'),
-      mp.get_property('vo-delayed-frame-count', '?'), mp.get_property('hwdec-current', '?')))
-  end)
-end
 
 obs('osd-dimensions', 'native', function(d)
   if not d then return end
@@ -4446,8 +4576,10 @@ mp.register_event('end-file', function(e)
   for _, it in ipairs(st.playlist) do
     if it.id == e.playlist_entry_id then name = basename(it.filename) end
   end
-  st.error = { file = name or 'this file', msg = st.blocked or friendly_error(e.file_error) }
-  msg.info('could not play', st.error.file, '-', e.file_error or '', '->', st.error.msg)
+  local why, word = friendly_error(e.file_error)
+  if word and not st.blocked then st.problem(word) end
+  st.error = { file = name or 'this file', msg = st.blocked or why }
+  msg.info('could not play a file:', e.file_error or '', '->', st.error.msg)
   osd('info', 'Couldn’t play', st.error.file, nil, { off = true })
   render()
 end)
@@ -4536,5 +4668,6 @@ do
   for i = #recent, 1, -1 do if st.handle(recent[i].path) then table.remove(recent, i) end end
   refresh_continue()
   if mp.get_property('path') and mp.get_property_native('duration') then boot_intro() end
+  if OPT.ended then st.ended_until = mp.get_time() + 20 end
   if OPT.settings then open_settings() end
 end

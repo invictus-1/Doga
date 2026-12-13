@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::mpv::{Ev, Mpv};
 use crate::pack::Payload;
+use crate::trouble::quietly;
 use crate::{series, sys, title_bar, win};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Doga";
@@ -200,11 +201,13 @@ pub fn run_installer(pl: Payload) {
                 }
                 Some("setup-launch") if args.len() >= 2 => {
                     let exe = PathBuf::from(args[1].replace('/', "\\")).join("doga.exe");
-                    let _ = std::process::Command::new(exe).spawn();
+                    let _ = quietly(|| std::process::Command::new(exe).spawn());
                     let _ = mpv.command(&["quit"]);
                 }
                 Some("setup-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
-                Some("setup-default-apps") => sys::shell_open("ms-settings:defaultapps"),
+                Some("setup-default-apps") => {
+                    sys::shell_open("ms-settings:defaultapps");
+                }
                 _ => {}
             },
             _ => {}
@@ -437,7 +440,7 @@ pub fn run_uninstaller(args: &[String]) {
             let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
             let tmp = std::env::temp_dir().join(format!("doga-uninstall-{}.exe", std::process::id()));
             if std::fs::copy(&me, &tmp).is_ok() {
-                let _ = std::process::Command::new(&tmp).arg("--uninstall").arg("--dir").arg(&here).spawn();
+                let _ = quietly(|| std::process::Command::new(&tmp).arg("--uninstall").arg("--dir").arg(&here).spawn());
             }
             return;
         }
@@ -449,7 +452,37 @@ pub fn run_uninstaller(args: &[String]) {
     }
 }
 
+/// Every folder from `dir` down to `file` is a real one, not a link to somewhere else.
+fn no_links(dir: &Path, file: &Path) -> bool {
+    file.ancestors().skip(1).take_while(|d| d.starts_with(dir)).all(|d| std::fs::symlink_metadata(d).is_ok_and(|m| m.is_dir()))
+}
+
+/// Removes the list of problems from Dōga's data folder: its own three files and the folder, never
+/// whatever else is there. Run as administrator it doesn't go through a link, which anyone could have
+/// put there to lead it to a folder that isn't theirs. Without those rights a link is one the person
+/// made, to keep the folder on another drive. Says whether the list is gone.
+fn forget_problems(data: &Path, admin: bool) -> bool {
+    const FILES: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
+    let dir = data.join("Problems");
+    let gone = || FILES.iter().all(|f| std::fs::symlink_metadata(dir.join(f)).is_err());
+    if admin && !no_links(data, &dir.join(FILES[0])) {
+        return gone();
+    }
+    // Another program may be reading one of them, so this is tried for a moment.
+    for wait in [0, 250, 250, 500] {
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+        for f in FILES {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        if std::fs::remove_dir(&dir).is_ok() || !dir.exists() {
+            return true;
+        }
+    }
+    gone()
+}
+
 fn remove(dir: &Path) {
+    let admin = sys::is_admin();
     // Only ever remove a folder the installer made, and that Windows lists as Dōga's.
     let same = |a: &Path, b: &Path| {
         let norm = |p: &Path| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
@@ -460,7 +493,12 @@ fn remove(dir: &Path) {
         sys::info("Dōga", &format!("{} doesn't look like a Dōga installation, so nothing was removed.", dir.display()));
         return;
     }
-    if !sys::ask("Uninstall Dōga", "Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept.") {
+    // Before anything is gone: as administrator nothing behind a link is deleted.
+    if admin && !no_links(dir, &dir.join("doga.exe")) {
+        sys::info("Dōga", &format!("{} is only a link to another folder, and with administrator rights nothing behind a link is deleted, so nothing was removed. Start this without those rights, or put the folder itself back where the link is.", dir.display()));
+        return;
+    }
+    if !sys::ask("Uninstall Dōga", "Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept. The list of problems is deleted.") {
         return;
     }
     std::thread::sleep(std::time::Duration::from_millis(600));
@@ -495,6 +533,9 @@ fn remove(dir: &Path) {
         let _ = std::fs::remove_file(dir.join(MARKER));
     }
 
+    // The list of problems is no setting worth keeping, and nothing would empty it any more.
+    let forgotten = std::env::var_os("APPDATA").is_none_or(|a| forget_problems(&PathBuf::from(a).join("Doga"), admin));
+
     sys::com_init();
     if let Some(sm) = sys::start_menu_dir() {
         let _ = std::fs::remove_file(sm.join("Dōga.lnk"));
@@ -514,16 +555,61 @@ fn remove(dir: &Path) {
 
     // the folder itself, if nothing else is in it
     let _ = std::fs::remove_dir(&dir);
-    if ok {
-        sys::info("Dōga", "Dōga was removed.");
+    let mut said = if ok {
+        "Dōga was removed.".to_string()
     } else {
-        sys::info("Dōga", &format!("Dōga was unregistered, but some files in {} are in use. Close Dōga and delete the folder.", dir.display()));
+        format!("Dōga was unregistered, but some files in {} are in use. Close Dōga and delete the folder.", dir.display())
+    };
+    if !forgotten {
+        said += "\n\nThe list of problems couldn't be deleted. It is in %APPDATA%\\Doga\\Problems.";
     }
+    sys::info("Dōga", &said);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link in place of Dōga's data folder, or of the list's own, leads somewhere else.
+    #[test]
+    fn removing_the_problems_never_empties_another_folder() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("doga-links-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let (data, other) = (root.join("data"), root.join("other"));
+        let link = |at: &Path, to: &Path| assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+        let fill = |dir: &Path| {
+            fs::create_dir_all(dir).unwrap();
+            for f in ["problems.txt", "open.txt", "theirs.txt"] {
+                fs::write(dir.join(f), "x").unwrap();
+            }
+        };
+        let there = |dir: &Path| fs::read_dir(dir).unwrap().count();
+
+        // The list's folder is a link.
+        fill(&other);
+        fs::create_dir_all(&data).unwrap();
+        link(&data.join("Problems"), &other);
+        assert!(!forget_problems(&data, true) && there(&other) == 3);
+        assert!(forget_problems(&data, false) && there(&other) == 1);
+        fs::remove_dir_all(&data).unwrap();
+
+        // The data folder is one.
+        fill(&other.join("Problems"));
+        link(&data, &other);
+        assert!(!forget_problems(&data, true) && there(&other.join("Problems")) == 3);
+        assert!(!no_links(&data, &data.join("doga.exe")));
+        assert!(forget_problems(&data, false) && there(&other.join("Problems")) == 1);
+        fs::remove_dir(&data).unwrap();
+
+        // No links: the list and its folder go, what someone else put there stays.
+        fill(&data.join("Problems"));
+        assert!(forget_problems(&data, true) && there(&data.join("Problems")) == 1);
+        fs::remove_file(data.join("Problems/theirs.txt")).unwrap();
+        assert!(forget_problems(&data, true) && !data.join("Problems").exists());
+        assert!(forget_problems(&data, true));
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn a_failed_swap_leaves_the_old_files() {

@@ -48,6 +48,7 @@ extern "system" {
 extern "system" {
     fn SHChangeNotify(event: i32, flags: u32, a: *const c_void, b: *const c_void);
     fn SHGetKnownFolderPath(id: *const Guid, flags: u32, token: Handle, out: *mut *mut u16) -> i32;
+    fn IsUserAnAdmin() -> i32;
     fn ShellExecuteW(hwnd: *mut c_void, op: *const u16, file: *const u16, params: *const u16, dir: *const u16, show: i32) -> isize;
 }
 
@@ -578,10 +579,12 @@ pub fn clipboard_set_image(owner: isize, w: u32, h: u32, bgra: &[u8]) -> bool {
     }
 }
 
-pub fn shell_open(target: &str) {
+/// False if Windows couldn't open it.
+pub fn shell_open(target: &str) -> bool {
     let op = wide(OsStr::new("open"));
     let t = wide(OsStr::new(target));
-    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), t.as_ptr(), std::ptr::null(), std::ptr::null(), 1) };
+    // (an error is a number up to 32)
+    unsafe { ShellExecuteW(std::ptr::null_mut(), op.as_ptr(), t.as_ptr(), std::ptr::null(), std::ptr::null(), 1) as usize > 32 }
 }
 
 /// Unload a DLL this process loaded (by path), so its file can be deleted.
@@ -594,6 +597,12 @@ pub fn unload(path: &Path) {
         }
         unsafe { FreeLibrary(m) };
     }
+}
+
+/// Whether this runs with an administrator's rights. Dōga's setup never asks for them, but someone can
+/// start it that way.
+pub fn is_admin() -> bool {
+    unsafe { IsUserAnAdmin() != 0 }
 }
 
 /// Yes/No question box; true for Yes.

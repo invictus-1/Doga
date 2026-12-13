@@ -67,7 +67,16 @@ struct Engine {
     size: (u32, u32),
 }
 
+/// A hidden engine. None, and a line in the problem log, if it doesn't start.
 pub(crate) fn start_engine(dll: &PathBuf) -> Option<Mpv> {
+    let m = hidden_engine(dll);
+    if m.is_none() {
+        crate::trouble::note(crate::problem_list::Problem::Previews, crate::problems::Detail::None);
+    }
+    m
+}
+
+fn hidden_engine(dll: &PathBuf) -> Option<Mpv> {
     let m = Mpv::load(dll).ok()?;
     for (k, v) in [
         ("config", "no"),

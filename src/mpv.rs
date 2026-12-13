@@ -10,6 +10,7 @@ use std::path::Path;
 use crate::win;
 
 pub const EVENT_SHUTDOWN: c_int = 1;
+pub const EVENT_LOG_MESSAGE: c_int = 2;
 pub const EVENT_END_FILE: c_int = 7;
 pub const EVENT_FILE_LOADED: c_int = 8;
 pub const EVENT_CLIENT_MESSAGE: c_int = 16;
@@ -71,6 +72,13 @@ struct ClientMessage {
     args: *const *const c_char,
 }
 
+#[repr(C)]
+struct LogMessage {
+    prefix: *const c_char,
+    level: *const c_char,
+    text: *const c_char,
+}
+
 type Handle = *mut c_void;
 
 struct Api {
@@ -85,6 +93,7 @@ struct Api {
     command_ret: unsafe extern "C" fn(Handle, *mut *const c_char, *mut Node) -> c_int,
     free_node_contents: unsafe extern "C" fn(*mut Node),
     wait_event: unsafe extern "C" fn(Handle, f64) -> *mut Event,
+    request_log_messages: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
     terminate_destroy: unsafe extern "C" fn(Handle),
     free: unsafe extern "C" fn(*mut c_void),
     error_string: unsafe extern "C" fn(c_int) -> *const c_char,
@@ -105,6 +114,8 @@ pub enum Ev {
     EndFile,
     PlaybackRestart,
     ClientMessage(Vec<String>),
+    /// An error the engine wrote: the part of it, and the text. Only after `tell_errors`.
+    Error(String, String),
     Other,
 }
 
@@ -130,6 +141,7 @@ impl Mpv {
             command_ret: sym!("mpv_command_ret"),
             free_node_contents: sym!("mpv_free_node_contents"),
             wait_event: sym!("mpv_wait_event"),
+            request_log_messages: sym!("mpv_request_log_messages"),
             terminate_destroy: sym!("mpv_terminate_destroy"),
             free: sym!("mpv_free"),
             error_string: sym!("mpv_error_string"),
@@ -164,6 +176,11 @@ impl Mpv {
         if rc < 0 {
             eprintln!("[doga] option {name}={value}: {}", self.err(rc));
         }
+    }
+
+    /// From here on `wait` gives the engine's error texts too. They can hold a file's name.
+    pub fn tell_errors(&self) {
+        unsafe { (self.api.request_log_messages)(self.h, c"error".as_ptr()) };
     }
 
     pub fn initialize(&self) -> Result<(), String> {
@@ -275,6 +292,11 @@ impl Mpv {
                     .map(|i| unsafe { CStr::from_ptr(*m.args.add(i)) }.to_string_lossy().into_owned())
                     .collect();
                 Ev::ClientMessage(args)
+            }
+            EVENT_LOG_MESSAGE if !e.data.is_null() => {
+                let m = unsafe { &*(e.data as *const LogMessage) };
+                let text = |p| unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned();
+                Ev::Error(text(m.prefix), text(m.text))
             }
             _ => Ev::Other,
         }

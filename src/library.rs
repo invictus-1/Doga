@@ -140,8 +140,11 @@ pub fn spawn_scan(m: Arc<Mpv>, data: PathBuf, roots: Vec<String>) {
             return;
         }
         let tmp = data.join(format!("library.json.{me}.tmp"));
-        let ok = std::fs::write(&tmp, j).is_ok() && std::fs::rename(&tmp, data.join("library.json")).is_ok();
-        say(&m, &["doga-lib-done", if ok { "ok" } else { "fail" }]);
+        let saved = std::fs::write(&tmp, j).and_then(|_| std::fs::rename(&tmp, data.join("library.json")));
+        if let Err(e) = &saved {
+            crate::trouble::note(crate::problem_list::Problem::Save, e);
+        }
+        say(&m, &["doga-lib-done", if saved.is_ok() { "ok" } else { "fail" }]);
     });
 }
 

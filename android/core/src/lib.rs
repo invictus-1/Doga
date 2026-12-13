@@ -21,10 +21,16 @@ mod mpv;
 mod posters;
 #[path = "../../../src/preview.rs"]
 mod preview;
-#[path = "../../../src/series.rs"]
+#[path = "../../../src/problem_list.rs"]
+mod problem_list;
+#[path = "../../../src/problems.rs"]
+mod problems;
+#[path = "../../../src/folder.rs"]
 mod series;
 #[path = "../../../src/thumbs.rs"]
 mod thumbs;
+#[path = "../../../src/trouble.rs"]
+mod trouble;
 mod jni;
 mod win;
 
@@ -34,6 +40,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use host::{opt_quote, read_settings};
 use mpv::{Ev, Mpv};
+use problem_list::Problem;
+use problems::Detail;
 
 /// Dōga's version: the Windows app's (one version for both), read from its Cargo.toml.
 pub fn version() -> &'static str {
@@ -74,11 +82,15 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool) -> Resul
     if APP.get().is_some() {
         return Ok(());
     }
+    // 0.12.1 and older let the engine write a log of its own here, with the names of videos in it
+    let _ = std::fs::remove_file(data.join("mpv.log"));
     let _ = std::fs::create_dir_all(data);
+    trouble::start(data);
     let lib = PathBuf::from("libmpv.so");
-    let mpv = Mpv::load(&lib)?;
+    let mpv = Mpv::load(&lib).inspect_err(|_| trouble::note(Problem::Engine, Detail::None))?;
     configure(&mpv, ui, data, scale, has_file);
-    mpv.initialize()?;
+    mpv.tell_errors();
+    mpv.initialize().inspect_err(|_| trouble::note(Problem::Engine, Detail::None))?;
     let mpv = Arc::new(mpv);
     let (tx, rx) = channel();
     let _ = APP.set(App {
@@ -125,8 +137,14 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
         match mpv.wait(-1.0) {
             Ev::Shutdown => break,
             Ev::FileLoaded => host::on_file_loaded(&mpv, &data),
+            Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("doga-open") => to_java("open"),
+                // Android has the clipboard
+                Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| {
+                    to_java(&format!("copy {report}"));
+                    true
+                }),
                 Some("doga-next") => {
                     if let Some(p) = args.get(1).cloned() {
                         let m = mpv.clone();
@@ -182,12 +200,18 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
     // the UI script says goodbye once settings and recents are written (see the Windows host)
     let t0 = std::time::Instant::now();
     while t0.elapsed().as_millis() < 2000 {
-        if let Ev::ClientMessage(args) = mpv.wait(0.05) {
-            if args.first().map(String::as_str) == Some("doga-bye") {
-                break;
-            }
+        match mpv.wait(0.05) {
+            Ev::ClientMessage(args) => match args.first().map(String::as_str) {
+                Some("doga-bye") => break,
+                // that write may be the one that fails
+                Some("doga-problem") => trouble::message(&mpv, &args, |_| false),
+                _ => {}
+            },
+            Ev::Error(part, text) => trouble::from_engine(&part, &text),
+            _ => {}
         }
     }
+    problems::finish();
     to_java("quit");
     if let Some(app) = APP.get() {
         app.to_java.lock().unwrap().take();
@@ -202,8 +226,6 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
     m.opt("osc", "no");
     m.opt("ytdl", "no");
     m.opt("terminal", "no");
-    m.opt("log-file", &p(&data.join("mpv.log")));
-    m.opt("msg-level", "all=info");
 
     // the Surface arrives later: the window appears once it does (see `attach`)
     m.opt("force-window", "no");

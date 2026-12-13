@@ -94,6 +94,7 @@ extern "system" {
 }
 
 const HWND_MESSAGE: isize = -3;
+const WM_ENDSESSION: u32 = 0x0016;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_DROPFILES: u32 = 0x0233;
@@ -237,6 +238,11 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
             DragFinish(drop);
             send(Event::Drop(pt[0], pt[1], files));
             0
+        }
+        // Windows signs out or shuts down, and ends Dōga without its usual way out
+        WM_ENDSESSION if w != 0 => {
+            crate::problems::finish();
+            CallWindowProcW(prev, h, m, w, l)
         }
         // Windows switched between light and dark: the engine's title bar went along
         WM_SETTINGCHANGE => {

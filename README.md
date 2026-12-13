@@ -69,6 +69,7 @@ Open with right-click › Settings… or **Ctrl+,**. The video keeps playing dim
 - **Subtitles:** size (80–130%); whether dialogue moves above the controls.
 - **Audio:** volume on launch (remember or always 100%); audio delay; output device.
 - **Hotkeys:** click a key, press the new one, Esc cancels. A key that's already taken moves over, and the old action shows "—". Reset all brings back the defaults.
+- **Problems:** what went wrong in the last 30 days, see [Problems](#problems).
 - **About:** version and engine versions; update status with Check now and Daily/Never; the settings folder; GitHub and licenses.
 
 Everything is saved in `%APPDATA%\Doga\settings.json`. Each save is written to a temporary file and swapped in, and the previous version is kept as `settings.json.bak`, so a crash or power cut mid-save can't leave you with empty settings.
@@ -117,7 +118,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Doga/releases/latest). It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. You can add:
 - a Start menu shortcut (always) and a desktop shortcut,
 - "Open with" registration for video files (Windows then asks you to confirm Dōga in Default apps),
-- an entry in Settings › Apps. Uninstalling there removes exactly what setup created and keeps your settings in `%APPDATA%\Doga`.
+- an entry in Settings › Apps. Uninstalling there removes what setup created and the list of problems, and keeps your settings in `%APPDATA%\Doga`.
 
 The installer is not code-signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
 
@@ -134,6 +135,19 @@ powershell -File tools/build-installer.ps1
 ```
 
 The installer is `doga.exe` with a compressed payload appended (`src/pack.rs`; Windows' built-in XPRESS-Huffman compression). On launch it shows a native placeholder window at once, unpacks the engine to a temp folder, and draws its UI with the same engine and kit as the player (`ui/installer.lua`, `ui/kit.lua`). Run with `DOGA_SETUP_DRYRUN=1` (and optionally `DOGA_SETUP_DIR=<folder>`) to test without touching shortcuts or the registry.
+
+## Problems
+
+When something goes wrong, Dōga writes down what, in which part of Dōga, and when. You see the list in Settings › Problems, where you can copy it as a report, delete it or turn it off.
+
+- Only fixed sentences and numbers are kept. The name of a video, a folder or a subtitle file never gets in, nor anything you type.
+- The list stays on your PC or phone, for 30 days, and is never sent anywhere. On Android it's left out of backups and of a move to a new phone.
+- Except for crashes, the same problem is written down only once in a few days.
+- It's the `Problems` folder in the settings folder. Uninstalling deletes it.
+- On Windows, Dōga says once, at the next start, when it didn't close properly.
+- A Dōga that runs as administrator keeps no list.
+
+On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file at its first start.
 
 ## Updates
 
@@ -178,11 +192,11 @@ cargo run -- "D:\Anime\Show - 01.mkv"
 
 Every push and pull request is built and tested by GitHub Actions (`.github/workflows/ci.yml`: `cargo build`, then `cargo test`, on Windows).
 
-Settings, resume positions, recent files, the tracks picked per series (`series.json`) and the Continue watching backups (`continue-backups.json`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. The window opens the way you last left it: maximized, or windowed and fitted to the video. Fullscreen is always manual.
+Settings, resume positions, recent files, the tracks picked per series (`series.json`), the Continue watching backups (`continue-backups.json`) and the list of problems (`Problems`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. The window opens the way you last left it: maximized, or windowed and fitted to the video. Fullscreen is always manual.
 
 ## Series detection
 
-When you open one file, Dōga lists the other videos in its folder that are the same series: same name, with only the episode number or letter changing. `Anime 1`, `Anime 2`, `Anime 3` join; `Car 5` doesn't. Bracket tags like `[SubsPlease]`, `(1080p)` and `[A1B2C3D4]` are ignored, and when a name has several numbers, the one that changes across the folder is the episode. Tests are in `src/series.rs` (`cargo test`).
+When you open one file, Dōga lists the other videos in its folder that are the same series: same name, with only the episode number or letter changing. `Anime 1`, `Anime 2`, `Anime 3` join; `Car 5` doesn't. Bracket tags like `[SubsPlease]`, `(1080p)` and `[A1B2C3D4]` are ignored, and when a name has several numbers, the one that changes across the folder is the episode. Tests are in `src/folder.rs` (`cargo test`).
 
 ## Part of the 生活 Suite
 

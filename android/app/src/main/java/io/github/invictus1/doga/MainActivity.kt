@@ -5,6 +5,8 @@ package io.github.invictus1.doga
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
@@ -197,6 +199,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 if (it[1] == "yes") window.addFlags(on) else window.clearFlags(on)
                 media?.playing(it[1] == "yes", it.getOrElse(2) { "" })
             }
+            // the report of the Problems page: fixed words and numbers
+            ev.startsWith("copy ") -> getSystemService(ClipboardManager::class.java)
+                .setPrimaryClip(ClipData.newPlainText("Dōga", ev.substring(5)))
             ev.startsWith("url ") -> launch(Intent(Intent.ACTION_VIEW, Uri.parse(ev.substring(4))))
         }
     }
@@ -462,6 +467,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         val found = uris.mapNotNull { u -> open(u)?.let { it to if (it.startsWith("fdclose:")) nameOf(u) else "" } }
         if (found.isNotEmpty()) Native.open(found.map { it.first }.toTypedArray(), found.map { it.second }.toTypedArray())
         else if (uris.isNotEmpty()) main.post {
+            Native.cmd("script-message-to", "main", "doga-problem", "open")
             android.widget.Toast.makeText(this, "That video couldn't be opened", android.widget.Toast.LENGTH_LONG).show()
         }
     }

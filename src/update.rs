@@ -17,7 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::mpv::Mpv;
+use crate::problem_list::Problem;
+use crate::problems::Detail;
 use crate::sys;
+use crate::trouble::{answered, note, quietly};
 use crate::win::wide;
 
 const REPO: &str = "invictus-1/Doga";
@@ -54,40 +57,66 @@ impl Drop for Handle {
     }
 }
 
+/// Why a request failed: words for the window, and what the problem log may know.
+#[derive(Debug)]
+struct Fault {
+    text: String,
+    problem: Problem,
+    detail: Detail,
+}
+
+impl Fault {
+    /// Windows just said no. Call before anything else asks Windows something.
+    fn reach(text: &str) -> Fault {
+        let detail = Detail::from(&std::io::Error::last_os_error());
+        Fault { text: text.into(), problem: Problem::Reach, detail }
+    }
+    fn strange(text: &str) -> Fault {
+        Fault { text: text.into(), problem: Problem::Strange, detail: Detail::None }
+    }
+    /// Writes it in the problem log, and gives the words.
+    #[track_caller]
+    fn noted(self) -> String {
+        note(self.problem, self.detail);
+        self.text
+    }
+}
+
 /// HTTPS GET (follows redirects). `progress(done, total)` is called while reading.
-fn https_get(url: &str, accept: Option<&str>, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8>, String> {
-    let rest = url.strip_prefix("https://").ok_or("only https is allowed")?;
+fn https_get(url: &str, accept: Option<&str>, mut progress: impl FnMut(u64, u64)) -> Result<Vec<u8>, Fault> {
+    let rest = url.strip_prefix("https://").ok_or_else(|| Fault::strange("only https is allowed"))?;
     let (host, path) = rest.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((rest, "/".into()));
     unsafe {
         let agent = wide(OsStr::new(USER_AGENT));
         let s = Handle(WinHttpOpen(agent.as_ptr(), 4, std::ptr::null(), std::ptr::null(), 0)); // automatic proxy
         if s.0.is_null() {
-            return Err("network unavailable".into());
+            return Err(Fault::reach("network unavailable"));
         }
         WinHttpSetTimeouts(s.0, 10_000, 10_000, 15_000, 30_000);
         let h = wide(OsStr::new(host));
         let c = Handle(WinHttpConnect(s.0, h.as_ptr(), 443, 0));
         if c.0.is_null() {
-            return Err("could not connect".into());
+            return Err(Fault::reach("could not connect"));
         }
         let verb = wide(OsStr::new("GET"));
         let p = wide(OsStr::new(&path));
         let r = Handle(WinHttpOpenRequest(c.0, verb.as_ptr(), p.as_ptr(), std::ptr::null(), std::ptr::null(), std::ptr::null(), 0x0080_0000)); // SECURE
         if r.0.is_null() {
-            return Err("could not open request".into());
+            return Err(Fault::reach("could not open request"));
         }
         if let Some(a) = accept {
             let hdr = wide(OsStr::new(&format!("Accept: {a}")));
             WinHttpAddRequestHeaders(r.0, hdr.as_ptr(), u32::MAX, 0x2000_0000); // ADD
         }
         if WinHttpSendRequest(r.0, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0) == 0 || WinHttpReceiveResponse(r.0, std::ptr::null_mut()) == 0 {
-            return Err("request failed".into());
+            return Err(Fault::reach("request failed"));
         }
         let mut status = 0u32;
         let mut len = 4u32;
         WinHttpQueryHeaders(r.0, 19 | 0x2000_0000, std::ptr::null(), &mut status as *mut u32 as *mut c_void, &mut len, std::ptr::null_mut());
         if status != 200 {
-            return Err(format!("HTTP {status}"));
+            let status = status as u16;
+            return Err(Fault { text: format!("HTTP {status}"), problem: answered(status), detail: Detail::Http(status) });
         }
         let mut total = 0u32;
         let mut len = 4u32;
@@ -97,7 +126,7 @@ fn https_get(url: &str, accept: Option<&str>, mut progress: impl FnMut(u64, u64)
         loop {
             let mut n = 0u32;
             if WinHttpQueryDataAvailable(r.0, &mut n) == 0 {
-                return Err("download interrupted".into());
+                return Err(Fault::reach("download interrupted"));
             }
             if n == 0 {
                 break;
@@ -106,12 +135,12 @@ fn https_get(url: &str, accept: Option<&str>, mut progress: impl FnMut(u64, u64)
             out.resize(start + n as usize, 0);
             let mut read = 0u32;
             if WinHttpReadData(r.0, out[start..].as_mut_ptr() as *mut c_void, n, &mut read) == 0 {
-                return Err("download interrupted".into());
+                return Err(Fault::reach("download interrupted"));
             }
             out.truncate(start + read as usize);
             progress(out.len() as u64, total as u64);
             if out.len() > 512 << 20 {
-                return Err("download too large".into());
+                return Err(Fault::strange("download too large"));
             }
         }
         Ok(out)
@@ -177,6 +206,20 @@ fn now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// No release to offer: either one without a signed setup, which is fine, or no release at all.
+fn odd(body: &str) {
+    if json_field(body, "tag_name").is_none() {
+        note(Problem::Strange, Detail::None);
+    }
+}
+
+/// Remembers when GitHub was asked, and its answer.
+fn remember(data: &Path, latest: &str) {
+    if let Err(e) = std::fs::write(state_file(data), format!("{{\"checked\":{},\"latest\":\"{latest}\"}}", now())) {
+        note(Problem::Save, &e);
+    }
+}
+
 fn notify(m: &Mpv, args: &[&str]) {
     let mut v = vec!["script-message-to", "doga", "doga-update"];
     v.extend_from_slice(args);
@@ -208,9 +251,16 @@ pub fn spawn_daily_check(m: Arc<Mpv>, data: PathBuf) {
         }
         std::thread::sleep(std::time::Duration::from_secs(8)); // never compete with startup
         let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-        let Ok(body) = https_get(&url, Some("application/vnd.github+json"), |_, _| {}) else { return };
-        let Some(rel) = parse_release(&String::from_utf8_lossy(&body)) else { return };
-        let _ = std::fs::write(state_file(&data), format!("{{\"checked\":{},\"latest\":\"{}\"}}", now(), rel.version));
+        let body = match https_get(&url, Some("application/vnd.github+json"), |_, _| {}) {
+            Ok(b) => b,
+            Err(e) => {
+                e.noted();
+                return;
+            }
+        };
+        let body = String::from_utf8_lossy(&body);
+        let Some(rel) = parse_release(&body) else { return odd(&body) };
+        remember(&data, &rel.version);
         if is_newer(&rel.version, &current()) && known.as_deref() != Some(rel.version.as_str()) {
             notify(&m, &["available", &rel.version]);
         }
@@ -223,18 +273,22 @@ pub fn spawn_check_now(m: Arc<Mpv>, data: PathBuf) {
         let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
         let body = match https_get(&url, Some("application/vnd.github+json"), |_, _| {}) {
             Ok(b) => b,
-            Err(e) => return notify(&m, &["error", &format!("couldn't reach GitHub ({e})")]),
+            Err(e) => return notify(&m, &["error", &format!("couldn't reach GitHub ({})", e.noted())]),
         };
-        match parse_release(&String::from_utf8_lossy(&body)) {
+        let body = String::from_utf8_lossy(&body);
+        match parse_release(&body) {
             Some(rel) => {
-                let _ = std::fs::write(state_file(&data), format!("{{\"checked\":{},\"latest\":\"{}\"}}", now(), rel.version));
+                remember(&data, &rel.version);
                 if is_newer(&rel.version, &current()) {
                     notify(&m, &["available", &rel.version]);
                 } else {
                     notify(&m, &["current", &current()]);
                 }
             }
-            None => notify(&m, &["current", &current()]),
+            None => {
+                odd(&body);
+                notify(&m, &["current", &current()]);
+            }
         }
     });
 }
@@ -247,9 +301,13 @@ pub fn spawn_install(m: Arc<Mpv>) {
         let Ok(_busy) = BUSY.try_lock() else { return };
         let fail = |m: &Mpv, why: &str| notify(m, &["error", why]);
         let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-        let rel = match https_get(&url, Some("application/vnd.github+json"), |_, _| {}).ok().and_then(|b| parse_release(&String::from_utf8_lossy(&b))) {
-            Some(r) => r,
-            None => return fail(&m, "couldn't reach GitHub"),
+        let answer = https_get(&url, Some("application/vnd.github+json"), |_, _| {});
+        let rel = match answer.and_then(|b| parse_release(&String::from_utf8_lossy(&b)).ok_or_else(|| Fault::strange("no release"))) {
+            Ok(r) => r,
+            Err(e) => {
+                e.noted();
+                return fail(&m, "couldn't reach GitHub");
+            }
         };
         if !is_newer(&rel.version, &current()) {
             return notify(&m, &["current", &current()]);
@@ -263,29 +321,36 @@ pub fn spawn_install(m: Arc<Mpv>) {
             }
         }) {
             Ok(b) => b,
-            Err(e) => return fail(&m, &format!("download failed ({e})")),
+            Err(e) => return fail(&m, &format!("download failed ({})", e.noted())),
         };
         let sig = match https_get(&rel.signature, None, |_, _| {}) {
             Ok(b) => b,
-            Err(_) => return fail(&m, "signature missing"),
+            Err(e) => {
+                e.noted();
+                return fail(&m, "signature missing");
+            }
         };
         notify(&m, &["verifying", &rel.version]);
         if !sys::ecdsa_verify(PUBLIC_KEY, &exe, &sig) {
+            note(Problem::Refused, Detail::None);
             return fail(&m, "signature check failed, so nothing was installed");
         }
         let path = std::env::temp_dir().join(format!("Doga-Setup-{}.exe", rel.version));
-        if std::fs::write(&path, &exe).is_err() {
+        if let Err(e) = std::fs::write(&path, &exe) {
+            note(Problem::Disk, &e);
             return fail(&m, "couldn't save the installer");
         }
         // The signature says who made it, not when: an old setup must not come back as a new one.
         if sys::file_version(&path) != parse_version(&rel.version) {
+            note(Problem::Refused, Detail::None);
             let _ = std::fs::remove_file(&path);
             return fail(&m, "it isn't the version it says it is, so nothing was installed");
         }
         if std::env::var_os("DOGA_UPDATE_DRYRUN").is_some() {
             return notify(&m, &["verified", &rel.version]);
         }
-        if std::process::Command::new(&path).arg("--update").spawn().is_err() {
+        if let Err(e) = quietly(|| std::process::Command::new(&path).arg("--update").spawn()) {
+            note(Problem::SetupStart, &e);
             return fail(&m, "couldn't start the installer");
         }
         let _ = m.command(&["quit"]);

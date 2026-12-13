@@ -13,12 +13,17 @@ mod mpv;
 mod pack;
 mod posters;
 mod preview;
+mod problem_list;
+mod problems;
+// not called "series": a file's name can stand in the problem log
+#[path = "folder.rs"]
 mod series;
 mod setup;
 mod splash;
 mod sys;
 mod thumbs;
 mod title_bar;
+mod trouble;
 mod update;
 mod win;
 
@@ -28,6 +33,8 @@ use std::sync::Arc;
 use host::{json_str_field, on_file_loaded, publish_next};
 pub use host::{opt_quote, read_settings};
 use mpv::{Ev, Mpv};
+use problem_list::Problem;
+use problems::Detail;
 
 /// Debug builds only: DOGA_DEV_SCRIPT="1.5|cmd;3|cmd2" runs input.conf-style commands at
 /// given seconds after start (used to drive the UI for screenshots during development).
@@ -133,17 +140,6 @@ fn run_player() {
     let exe = std::env::current_exe().unwrap_or_default();
     let exe_dir = exe.parent().map(Path::to_path_buf).unwrap_or_default();
 
-    let Some(dll) = find_up(&exe_dir, &["libmpv-2.dll", "vendor/mpv/libmpv-2.dll"]) else {
-        win::message_box(
-            "Dōga",
-            "libmpv-2.dll was not found.\n\nPut it next to doga.exe (or in vendor\\mpv\\ while developing).",
-        );
-        return;
-    };
-    let Some(ui) = find_up(&exe_dir, &["ui/doga.lua"]).and_then(|p| p.parent().map(Path::to_path_buf)) else {
-        win::message_box("Dōga", "The ui folder (ui\\doga.lua) was not found next to doga.exe.");
-        return;
-    };
     // Portable: a portable.txt beside doga.exe keeps settings, resume positions and recent
     // files in a data folder there instead of %APPDATA%, so the folder can be carried around
     // and leaves nothing behind on the PC.
@@ -153,8 +149,6 @@ fn run_player() {
     } else {
         std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| exe_dir.clone()).join("Doga")
     };
-    let _ = std::fs::create_dir_all(data.join("watch_later"));
-
     // Files from the command line / "Open with" / a drop onto the exe.
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -170,9 +164,24 @@ fn run_player() {
     // One window: if Dōga is already open, hand it the files (or bring it forward) and leave.
     // (Debug UI test runs opt out so they never touch a Dōga you have open.)
     let dev_run = cfg!(debug_assertions) && std::env::var_os("DOGA_DEV_SCRIPT").is_some();
-    if !dev_run && ipc::another_instance() && ipc::forward(&args) {
+    let first = dev_run || !ipc::another_instance();
+    if !first && ipc::forward(&args) {
         return;
     }
+    // The first Dōga keeps the problem log. (Of the test runs only one with a folder of its own.)
+    if first && (!dev_run || portable) {
+        trouble::start(&data);
+    }
+    let _ = std::fs::create_dir_all(data.join("watch_later")).inspect_err(|e| trouble::note(Problem::Save, e));
+
+    let Some(dll) = find_up(&exe_dir, &["libmpv-2.dll", "vendor/mpv/libmpv-2.dll"]) else {
+        trouble::note(Problem::Missing, Detail::None);
+        return cannot_start("libmpv-2.dll was not found.\n\nPut it next to doga.exe (or in vendor\\mpv\\ while developing).");
+    };
+    let Some(ui) = find_up(&exe_dir, &["ui/doga.lua"]).and_then(|p| p.parent().map(Path::to_path_buf)) else {
+        trouble::note(Problem::Missing, Detail::None);
+        return cannot_start("The ui folder (ui\\doga.lua) was not found next to doga.exe.");
+    };
 
     // Listen for further launches before the engine loads, so a second file opened while this
     // one is still starting is handed over instead of timing out and opening a second window.
@@ -188,16 +197,17 @@ fn run_player() {
     let mpv = match Mpv::load(&dll) {
         Ok(m) => m,
         Err(e) => {
-            win::message_box("Dōga", &format!("Could not start the playback engine:\n{e}"));
-            return;
+            trouble::note(Problem::Engine, &std::io::Error::last_os_error());
+            return cannot_start(&format!("Could not start the playback engine:\n{e}"));
         }
     };
     step("engine library loaded");
     configure(&mpv, &ui, &data, portable, settings_page);
     step("options set");
+    mpv.tell_errors();
     if let Err(e) = mpv.initialize() {
-        win::message_box("Dōga", &format!("Could not start the playback engine:\n{e}"));
-        return;
+        trouble::note(Problem::Engine, Detail::None);
+        return cannot_start(&format!("Could not start the playback engine:\n{e}"));
     }
     step("engine initialized");
     let mpv = Arc::new(mpv);
@@ -226,13 +236,15 @@ fn run_player() {
         match ev {
             Ev::Shutdown => break,
             Ev::FileLoaded => on_file_loaded(&mpv, &data),
+            Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("doga-open") => open_dialog(&mpv),
                 Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
                 Some("doga-lib-add") => add_folder_dialog(&mpv),
                 Some("doga-update-install") => update::spawn_install(mpv.clone()),
                 Some("doga-update-check") => update::spawn_check_now(mpv.clone(), data.clone()),
-                Some("doga-open-data") => sys::shell_open(&data.to_string_lossy()),
+                Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| mpv.command(&["set", "clipboard/text", report]).is_ok()),
+                Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),
                 Some("doga-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
                 // off the event loop: the folder may be on a drive that has to wake up first
@@ -245,12 +257,12 @@ fn run_player() {
                 Some("doga-open-shots") => {
                     if let Some(dir) = screenshot_dir() {
                         let _ = std::fs::create_dir_all(&dir);
-                        sys::shell_open(&dir.to_string_lossy());
+                        open_outside(&dir.to_string_lossy());
                     }
                 }
                 // only Dōga's own pages, never an arbitrary URL from a message
                 Some("doga-open-url") if args.get(1).is_some_and(|u| u.starts_with("https://github.com/invictus-1/Doga")) => {
-                    sys::shell_open(&args[1])
+                    open_outside(&args[1])
                 }
                 Some("doga-thumb") => {
                     if let Some(r) = thumbs::Req::parse(&args) {
@@ -273,11 +285,30 @@ fn run_player() {
     // (Returning straight away ended the process in the middle of those writes.)
     let t0 = std::time::Instant::now();
     while t0.elapsed().as_millis() < 2000 {
-        if let Ev::ClientMessage(args) = mpv.wait(0.05) {
-            if args.first().map(String::as_str) == Some("doga-bye") {
-                break;
-            }
+        match mpv.wait(0.05) {
+            Ev::ClientMessage(args) => match args.first().map(String::as_str) {
+                Some("doga-bye") => break,
+                // that write may be the one that fails
+                Some("doga-problem") => trouble::message(&mpv, &args, |_| false),
+                _ => {}
+            },
+            Ev::Error(part, text) => trouble::from_engine(&part, &text),
+            _ => {}
         }
+    }
+    problems::finish();
+}
+
+/// Dōga ends before it has a window.
+fn cannot_start(why: &str) {
+    problems::finish();
+    win::message_box("Dōga", why);
+}
+
+/// A folder in Explorer, or a page in the browser.
+fn open_outside(target: &str) {
+    if !sys::shell_open(target) {
+        trouble::note(Problem::Shell, Detail::None);
     }
 }
 
@@ -490,13 +521,14 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt(
         "script-opts",
         &format!(
-            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={}",
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={},doga-ended={}",
             opt_quote(&p(data)),
             opt_quote(&p(ui)),
             if has_file { "yes" } else { "no" },
             update::VERSION,
             if portable { "yes" } else { "no" },
-            if settings_page { "yes" } else { "no" }
+            if settings_page { "yes" } else { "no" },
+            if trouble::ended_badly() { "yes" } else { "no" }
         ),
     );
 }
@@ -507,7 +539,13 @@ fn copy_frame(m: &Mpv) {
     let size = m.screenshot_exact().filter(|f| sys::clipboard_set_image(owner, f.w, f.h, &f.data)).map(|f| (f.w, f.h));
     let (state, w, h) = match size {
         Some((w, h)) => ("ok", w, h),
-        None => ("fail", 0, 0),
+        None => {
+            // a file with sound only has no frame: nothing went wrong
+            if m.get_prop("video-params/w").is_some() {
+                trouble::note(Problem::Shot, Detail::None);
+            }
+            ("fail", 0, 0)
+        }
     };
     let _ = m.command(&["script-message-to", "doga", "doga-copied", state, &w.to_string(), &h.to_string()]);
 }

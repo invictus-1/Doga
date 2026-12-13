@@ -30,6 +30,9 @@ import java.net.URL
  * The only network traffic is these HTTPS requests to GitHub. "Updates: Never" in Settings
  * ("updates": false in settings.json) turns the daily check off; "Check now" still works.
  */
+/** Why an update stopped: words for the screen, and the word (and GitHub's answer) the problem log takes. */
+private class Stop(text: String, val problem: String, val answer: Int? = null) : Exception(text)
+
 class Updater(private val activity: Activity, private val data: File) {
     private val feed = "https://api.github.com/repos/invictus-1/Doga/releases?per_page=10"
     private val downloads = "https://github.com/invictus-1/Doga/releases/download/"
@@ -49,6 +52,7 @@ class Updater(private val activity: Activity, private val data: File) {
 
     private fun ask(i: Intent) = try { activity.startActivity(i) } catch (e: Exception) {
         busy = false
+        problem("update-install")
         notify("error", e.message ?: "not installed")
     }
 
@@ -104,13 +108,18 @@ class Updater(private val activity: Activity, private val data: File) {
                 }
             }
             val save = JSONObject().put("checked", System.currentTimeMillis() / 1000).put("latest", version).put("apk", apk)
-            data.mkdirs()
-            state.writeText(save.toString())
+            try {
+                data.mkdirs()
+                state.writeText(save.toString())
+            } catch (_: java.io.IOException) {
+                problem("save") // it asks again next time
+            }
             when {
                 newer(version, current) && apk.isNotEmpty() -> notify("available", version)
                 !quiet -> notify("current", current)
             }
         } catch (e: Exception) {
+            problem(e, if (e is org.json.JSONException) "update-answer" else "update-reach")
             if (!quiet) notify("error", e.message ?: e.javaClass.simpleName)
         }
     }
@@ -134,6 +143,7 @@ class Updater(private val activity: Activity, private val data: File) {
                 Thread.sleep(300)
                 commit(apk)
             } catch (e: Exception) {
+                problem(e, "update-reach")
                 busy = false
                 notify("error", e.message ?: e.javaClass.simpleName)
             } finally {
@@ -149,20 +159,20 @@ class Updater(private val activity: Activity, private val data: File) {
     /** Dōga, the version GitHub named, signed by the key this install was signed with. */
     private fun verify(apk: File, version: String) {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val theirs = archiveInfo(apk.path, flags) ?: throw Exception("the download is not an APK")
-        if (theirs.packageName != activity.packageName) throw Exception("the download is not Dōga")
-        if (theirs.versionName != version) throw Exception("the download is version ${theirs.versionName}, not $version")
-        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Exception("can't read this install's signature")
-        val got = theirs.signingInfo ?: throw Exception("the download is not signed")
+        val theirs = archiveInfo(apk.path, flags) ?: throw Stop("the download is not an APK", "update-refused")
+        if (theirs.packageName != activity.packageName) throw Stop("the download is not Dōga", "update-refused")
+        if (theirs.versionName != version) throw Stop("the download is version ${theirs.versionName}, not $version", "update-refused")
+        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Stop("can't read this install's signature", "update-refused")
+        val got = theirs.signingInfo ?: throw Stop("the download is not signed", "update-refused")
         fun certs(s: android.content.pm.SigningInfo) = s.apkContentsSigners.map { it.toByteArray().toList() }.toSet()
-        if (certs(got) != certs(mine)) throw Exception("the download is not signed with Dōga's key")
+        if (certs(got) != certs(mine)) throw Stop("the download is not signed with Dōga's key", "update-refused")
     }
 
     private fun commit(apk: File) {
         val installer = activity.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
         params.setAppPackageName(activity.packageName)
-        val id = installer.createSession(params)
+        val id = try { installer.createSession(params) } catch (e: Exception) { throw Stop(e.message ?: e.javaClass.simpleName, "update-install") }
         try {
             installer.openSession(id).use { s ->
                 s.openWrite("doga.apk", 0, apk.length()).use { out ->
@@ -176,7 +186,7 @@ class Updater(private val activity: Activity, private val data: File) {
             }
         } catch (e: Exception) {
             try { installer.abandonSession(id) } catch (_: Exception) {}
-            throw e
+            throw Stop(e.message ?: e.javaClass.simpleName, "update-install")
         }
     }
 
@@ -194,7 +204,9 @@ class Updater(private val activity: Activity, private val data: File) {
                 else -> {
                     busy = false
                     val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
-                    notify("error", if (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED) "cancelled" else (why ?: "not installed"))
+                    val cancelled = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED
+                    if (!cancelled) problem("update-install")
+                    notify("error", if (cancelled) "cancelled" else (why ?: "not installed"))
                 }
             }
         }
@@ -204,6 +216,11 @@ class Updater(private val activity: Activity, private val data: File) {
     fun unregister() = try { activity.unregisterReceiver(receiver) } catch (_: Exception) {}
 
     private fun notify(vararg args: String) = Native.cmd("script-message-to", "doga", "doga-update", *args)
+
+    /** For the problem log (src/trouble.rs): one of its fixed words, never an error's text. */
+    private fun problem(word: String, answer: Int? = null) =
+        Native.cmd(*listOfNotNull("script-message-to", "main", "doga-problem", word, answer?.toString()).toTypedArray())
+    private fun problem(e: Exception, other: String) = if (e is Stop) problem(e.problem, e.answer) else problem(other)
 
     private fun settings(): String = try {
         File(data, "settings.json").readText().replace(" ", "")
@@ -222,7 +239,7 @@ class Updater(private val activity: Activity, private val data: File) {
     private fun get(url: String): ByteArray {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Exception("GitHub answered ${c.responseCode}")
+            if (c.responseCode != 200) throw Stop("GitHub answered ${c.responseCode}", "update-answer", c.responseCode)
             return c.inputStream.use { it.readBytes() }
         } finally { c.disconnect() }
     }
@@ -230,18 +247,19 @@ class Updater(private val activity: Activity, private val data: File) {
     private fun download(url: String, to: File, progress: (Int) -> Unit) {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Exception("download failed (${c.responseCode})")
+            if (c.responseCode != 200) throw Stop("download failed (${c.responseCode})", "update-answer", c.responseCode)
             val total = c.contentLengthLong
             var got = 0L
             var shown = -1
             val part = File(to.path + ".part")
             c.inputStream.use { input ->
-                part.outputStream().use { out ->
+                val file = try { part.outputStream() } catch (e: java.io.IOException) { throw Stop("can't save the download", "update-disk") }
+                file.use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        out.write(buf, 0, n)
+                        try { out.write(buf, 0, n) } catch (e: java.io.IOException) { throw Stop("can't save the download", "update-disk") }
                         got += n
                         val pct = if (total > 0) (got * 100 / total).toInt() else 0
                         if (pct != shown) { shown = pct; progress(pct) }
@@ -249,7 +267,7 @@ class Updater(private val activity: Activity, private val data: File) {
                 }
             }
             if (total > 0 && got != total) throw Exception("download cut off")
-            if (!part.renameTo(to)) throw Exception("can't save the download")
+            if (!part.renameTo(to)) throw Stop("can't save the download", "update-disk")
         } finally { c.disconnect() }
     }
 
