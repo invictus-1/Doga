@@ -1307,6 +1307,21 @@ local function friendly_error(err)
   return 'Playback failed (' .. (err ~= '' and err or 'unknown error') .. ').'
 end
 
+-- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
+local function wrap(text, maxw, px, n, mono)
+  local lines, cur = {}, ''
+  for word in text:gmatch('%S+') do
+    local try = cur == '' and word or (cur .. ' ' .. word)
+    if cur ~= '' and #lines < n - 1 and text_w(try, px, mono) > maxw then
+      lines[#lines + 1] = cur; cur = word
+    else
+      cur = try -- the last line takes the rest and is cut below
+    end
+  end
+  lines[#lines + 1] = fit(cur, maxw, px, mono)
+  return lines
+end
+
 local function draw_osd(now)
   if not st.osd or now > st.osd_until then return end
   local s, o = st.s, st.osd
@@ -1324,6 +1339,27 @@ local function draw_osd(now)
   for _, p in ipairs(parts) do w = w + text_w(p[1], 14 * s) end
   if o.bar then w = w + 96 * s + 8 * s + 40 * s end
   w = w + 12 * s
+  -- Track titles come from the file. Keep the message inside the picture, even upright.
+  if w > st.w - 2 * x then
+    w = st.w - 2 * x
+    local room = w - 56 * s
+    local words = {}
+    for _, p in ipairs(parts) do words[#words + 1] = p[1] end
+    local lines = wrap(table.concat(words), room, 14 * s, 3)
+    local h = (16 + 20 * #lines + (o.bar and 20 or 0)) * s
+    fill(cut(x, y, w, h, 4 * s), T.scrim, SCRIM_A)
+    icon(o.icon, x + 12 * s, y + 9 * s, 18 * s, o.off and T.muted or T.accent)
+    for i, line in ipairs(lines) do
+      txt(x + 38 * s, y + (18 + 20 * (i - 1)) * s, line, { size = 14 })
+    end
+    if o.bar then
+      local by, bw = y + h - 18 * s, math.max(0, room - 44 * s)
+      fill(rect(x + 38 * s, by - 2 * s, bw, 4 * s), T.line)
+      fill(rect(x + 38 * s, by - 2 * s, bw * math.min(1, o.bar / 100), 4 * s), T.accent)
+      txt(x + w - 12 * s, by, string.format('%d%%', o.bar), { size = 13, mono = true, weight = 500, an = 6 })
+    end
+    return
+  end
   fill(cut(x, y, w, 36 * s, 4 * s), T.scrim, SCRIM_A)
   icon(o.icon, x + 12 * s, y + 9 * s, 18 * s, o.off and T.muted or T.accent)
   local tx = x + 38 * s
@@ -2131,22 +2167,6 @@ end
 local ONOFF = { { 'On', true }, { 'Off', false } }
 
 -- Each section returns rows: { h = height, draw = function(x, y, w, clip) }
--- ctrl_w: how much room (css px) the control on the right needs; the description gets the rest
--- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
-local function wrap(text, maxw, px, n, mono)
-  local lines, cur = {}, ''
-  for word in text:gmatch('%S+') do
-    local try = cur == '' and word or (cur .. ' ' .. word)
-    if cur ~= '' and #lines < n - 1 and text_w(try, px, mono) > maxw then
-      lines[#lines + 1] = cur; cur = word
-    else
-      cur = try -- the last line takes the rest and is cut below
-    end
-  end
-  lines[#lines + 1] = fit(cur, maxw, px, mono)
-  return lines
-end
-
 -- The last file couldn't be played. Returns the card's bottom edge.
 function st.draw_error_card(x, y, maxw)
   local er, s = st.error, st.s
@@ -2164,6 +2184,7 @@ function st.draw_error_card(x, y, maxw)
 end
 
 st.slim = setmetatable({}, { __mode = 'k' }) -- On/Off switches: they leave the description more room
+-- ctrl_w: how much room (css px) the control on the right needs; the description gets the rest
 local function row(label, desc, control, h, ctrl_w)
   local nw = st.set_narrow
   if nw then

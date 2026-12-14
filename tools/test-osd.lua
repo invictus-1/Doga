@@ -1,0 +1,20 @@
+-- Run after ui/doga.lua in the review's isolated Lua harness (no files or windows).
+-- Only the message background uses a filled cut rectangle here. Check the rightmost
+-- point against the screen width in quarter pixels, then check the text survived.
+for _, phone in ipairs({ true, false }) do
+  OPT.android = phone
+  for _, w in ipairs({ 320, 360, 756, 1280 }) do
+    st.w, st.h, st.s, st.idle = w * 2, 1420, 2, false
+    for _, value in ipairs({ 'A', ('Japanese 日本語 · '):rep(16), ('LongTrackName'):rep(18) }) do
+      st.osd = { icon = 'audio', lead = 'Audio', value = value, meta = 'AAC' }
+      st.osd_until = mp.get_time() + 5
+      out = {}
+      draw_osd(mp.get_time())
+      local right = tonumber(out[1]:match(' l (%d+) '))
+      assert(right and right <= st.w * 4, 'track message extends beyond ' .. w .. 'px')
+      local body = table.concat(out)
+      assert(body:find('Audio', 1, true))
+      if value == 'A' then assert(body:find('AAC', 1, true)) end
+    end
+  end
+end
