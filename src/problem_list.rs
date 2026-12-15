@@ -47,4 +47,5 @@ crate::problems! {
     Load = 41, "Starting", "One of Dōga's own files couldn't be read. Dōga used the copy from before, or started that file anew.", "Look at your settings. If it happens again, check the disk.";
     Shot = 42, "Keeping a picture of a frame", "It couldn't be saved or copied.", "Try it again, and check that there is free space.";
     Shell = 43, "Opening a page or a folder", "Windows couldn't open it.", "Check that Windows has a standard browser.";
+    OldLog = 44, "Starting", "A log from Dōga 0.12.1 or older couldn't be removed. It can hold names of videos.", "Dōga tries again at every start. If this stays, clear Dōga's storage in the phone's Settings, under Apps.";
 }

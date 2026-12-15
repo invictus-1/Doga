@@ -82,10 +82,15 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool) -> Resul
     if APP.get().is_some() {
         return Ok(());
     }
-    // 0.12.1 and older let the engine write a log of its own here, with the names of videos in it
-    let _ = std::fs::remove_file(data.join("mpv.log"));
+    // 0.12.1 and older let the engine write a log of its own here, with the names of videos in it.
+    // Not there is the usual answer; anything else is noted (the number only) and tried again next start.
+    let old_log = std::fs::remove_file(data.join("mpv.log"));
     let _ = std::fs::create_dir_all(data);
     trouble::start(data);
+    match old_log {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => trouble::note(Problem::OldLog, &e),
+        _ => {}
+    }
     let lib = PathBuf::from("libmpv.so");
     let mpv = Mpv::load(&lib).inspect_err(|_| trouble::note(Problem::Engine, Detail::None))?;
     configure(&mpv, ui, data, scale, has_file);
