@@ -136,7 +136,7 @@ local function save_settings()
     seek_step = cfg.seek_step, hwdec = cfg.hwdec, sub_scale = cfg.sub_scale, lift_subs = cfg.lift_subs,
     resume = cfg.resume, autoplaylist = cfg.autoplaylist, skip_button = cfg.skip_button, updates = cfg.updates,
     volume_mode = cfg.volume_mode, audio_device = cfg.audio_device, keys = cfg.keys,
-    audio_delay = cfg.audio_delay, display = cfg.display,
+    audio_delay = cfg.audio_delay, display = cfg.display, placement = st.placement,
     series_tracks = cfg.series_tracks, ontop = cfg.ontop, recents = cfg.recents,
     web_streams = cfg.web_streams, cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
   })
@@ -2405,7 +2405,7 @@ local function section_rows(name)
     end
     rows[#rows + 1] = row('Back up Continue watching before Clear', 'Clear keeps a copy under Previous · Off clears it for good', onoff('cw_backup'))
     if not OPT.android then -- windows, always-on-top and screenshot keys are desktop things
-      rows[#rows + 1] = row('Window', 'Opens where and how you left it: on the same monitor, maximized or fitted to the video. Fullscreen is always manual.', nil)
+      rows[#rows + 1] = row('Window', 'Remembers the size and position, even when minimized or maximized. Fullscreen is always manual.', nil)
       rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
       rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
         function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)
@@ -4584,6 +4584,16 @@ obs('demuxer-cache-time', 'number', function(v) st.cache = v or 0 end)
 obs('volume', 'number', function(v) st.volume = v or 100 end)
 obs('mute', 'bool', function(v) st.mute = v end)
 obs('fullscreen', 'bool', function(v) st.fs = v end)
+-- Save the latest rectangle on ordinary shutdown as well as after a settled move.
+do
+  local timer
+  mp.register_script_message('doga-window', function(saved)
+    if OPT.android or not saved or #saved > 160 or saved == st.placement then return end
+    st.placement = saved
+    if timer then timer:kill() end
+    timer = mp.add_timeout(0.6, function() timer = nil; save_settings() end)
+  end)
+end
 -- Remember maximized vs windowed for next launch (the host applies it before the window
 -- exists). Fullscreen is never remembered, and changes while fullscreen don't count.
 -- Debounced: closing the window briefly reports "not maximized" during teardown, so a
@@ -4773,6 +4783,7 @@ do
   if s then
     for i, t in ipairs(THEMES) do if t.id == s.theme then set_theme(i) end end
     st.panel = s.panel and true or false
+    if not OPT.android and type(s.placement) == "string" and not st.placement then st.placement = s.placement end
     st.maximized = s.maximized and true or false
     st.alang = (s.alang and s.alang ~= '') and s.alang or nil
     st.slang = (s.slang and s.slang ~= '') and s.slang or nil

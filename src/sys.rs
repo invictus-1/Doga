@@ -118,21 +118,143 @@ extern "system" {
 }
 
 unsafe extern "system" fn collect_monitor(m: *mut c_void, _: *mut c_void, _: *mut c_void, data: isize) -> i32 {
-    let list = &mut *(data as *mut Vec<String>);
+    let list = &mut *(data as *mut Vec<Screen>);
     let mut info: MonitorInfoEx = std::mem::zeroed();
     info.size = std::mem::size_of::<MonitorInfoEx>() as u32;
     if GetMonitorInfoW(m, &mut info) != 0 {
-        let n = info.device.iter().position(|&c| c == 0).unwrap_or(32);
-        list.push(String::from_utf16_lossy(&info.device[..n]));
+        list.push(screen(&info));
     }
     1
 }
 
 /// Monitors by device name (e.g. "\\.\DISPLAY1"), in the order mpv numbers its screens.
 pub fn monitors() -> Vec<String> {
-    let mut list: Vec<String> = Vec::new();
-    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), collect_monitor, &mut list as *mut Vec<String> as isize) };
+    screens().into_iter().map(|s| s.name).collect()
+}
+
+fn screens() -> Vec<Screen> {
+    let mut list = Vec::new();
+    unsafe { EnumDisplayMonitors(std::ptr::null_mut(), std::ptr::null(), collect_monitor, &mut list as *mut Vec<Screen> as isize) };
     list
+}
+
+/// Coordinates from WINDOWPLACEMENT use the workspace origin. Keep the normal
+/// rectangle even while minimized or maximized. Never save a fullscreen surface.
+#[repr(C)]
+#[derive(Default)]
+struct Placement {
+    size: u32,
+    flags: u32,
+    show: u32,
+    min: [i32; 2],
+    max: [i32; 2],
+    rect: [i32; 4],
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn GetWindowPlacement(h: Handle, wp: *mut Placement) -> i32;
+    fn SetWindowPlacement(h: Handle, wp: *const Placement) -> i32;
+    fn GetWindowLongW(h: Handle, index: i32) -> i32;
+    fn IsWindowVisible(h: Handle) -> i32;
+    fn MonitorFromWindow(h: Handle, flags: u32) -> Handle;
+}
+
+struct Screen {
+    name: String,
+    area: [i32; 4],
+    primary: bool,
+}
+
+fn screen(info: &MonitorInfoEx) -> Screen {
+    let n = info.device.iter().position(|&c| c == 0).unwrap_or(32);
+    let [x, y, _, _] = info.monitor;
+    let [l, t, r, b] = info.work;
+    Screen {
+        name: String::from_utf16_lossy(&info.device[..n]),
+        area: [x, y, x + (r - l), y + (b - t)],
+        primary: info.flags & 1 != 0,
+    }
+}
+
+pub fn window_state(hwnd: isize) -> Option<String> {
+    let h = hwnd as Handle;
+    let mut wp = Placement { size: std::mem::size_of::<Placement>() as u32, ..Default::default() };
+    let mut info: MonitorInfoEx = unsafe { std::mem::zeroed() };
+    info.size = std::mem::size_of::<MonitorInfoEx>() as u32;
+    unsafe {
+        if h.is_null() || IsWindowVisible(h) == 0 || GetWindowLongW(h, -16) & 0xc00000 != 0xc00000
+            || GetWindowPlacement(h, &mut wp) == 0 || GetMonitorInfoW(MonitorFromWindow(h, 2), &mut info) == 0 {
+            return None;
+        }
+    }
+    let [x, y, r, b] = wp.rect;
+    if r <= x || b <= y || !(1..=3).contains(&wp.show) {
+        return None;
+    }
+    let mode = if wp.show == 2 && wp.flags & 2 != 0 { 4 } else { wp.show };
+    Some(format!("{} {x} {y} {r} {b} {mode}", screen(&info).name))
+}
+
+fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
+    let mut fields = saved.split_ascii_whitespace();
+    let name = fields.next()?;
+    let nums: Vec<i32> = fields.take(6).map(str::parse).collect::<Result<_, _>>().ok()?;
+    let [x, y, r, b, mode @ 1..=4] = *nums.as_slice() else { return None };
+    let width = r.checked_sub(x)?;
+    let height = b.checked_sub(y)?;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let found = screens.iter().position(|s| {
+        let [l, t, right, bottom] = s.area;
+        s.name.eq_ignore_ascii_case(name) && x >= l && y >= t && r <= right && b <= bottom
+    });
+    let i = found.or_else(|| screens.iter().position(|s| s.primary))?;
+    let [l, t, right, bottom] = screens[i].area;
+    let w = width.max(640).min(right - l);
+    let h = height.max(360).min(bottom - t);
+    if w <= 0 || h <= 0 { return None; }
+    let (x, y) = if found.is_some() {
+        (x.min(right - w), y.min(bottom - h))
+    } else {
+        (l + (right - l - w) / 2, t + (bottom - t - h) / 2)
+    };
+    Some((i, Placement {
+        size: std::mem::size_of::<Placement>() as u32,
+        flags: if mode == 4 { 2 } else { 0 },
+        show: if mode == 4 { 2 } else { mode as u32 },
+        min: [-1; 2], max: [-1; 2], rect: [x, y, x + w, y + h],
+    }))
+}
+
+pub fn restore(hwnd: isize, saved: &str) {
+    if hwnd != 0 {
+        if let Some((_, wp)) = resolve(saved, &screens()) {
+            unsafe { SetWindowPlacement(hwnd as Handle, &wp) };
+        }
+    }
+}
+
+pub fn saved_screen(saved: &str) -> Option<usize> {
+    resolve(saved, &screens()).map(|(i, _)| i)
+}
+
+#[test]
+fn safe_window_bounds() {
+    let screens = [
+        Screen { name: "Left".into(), area: [-1920, 0, 0, 1040], primary: false },
+        Screen { name: "Main".into(), area: [0, 0, 1280, 720], primary: true },
+    ];
+    let at = |s| resolve(s, &screens).unwrap();
+    let (i, p) = at("Left -1500 40 -300 940 4");
+    assert_eq!((i, p.rect, p.show, p.flags), (0, [-1500, 40, -300, 940], 2, 2));
+    assert_eq!(at("Gone -1500 40 -300 940 3").1.rect, [40, 0, 1240, 720]);
+    assert_eq!(at("Left 40 50 720 580 2").0, 1);
+    assert_eq!(at("Main 1279 719 1280 720 1").1.rect, [640, 360, 1280, 720]);
+    for bad in ["", "Main 4 1 2 3 1", "Main -2147483648 2 400 500 1", "Main 1 2 700 500 0"] {
+        assert!(resolve(bad, &screens).is_none());
+    }
 }
 
 /// The PC's memory in MB.

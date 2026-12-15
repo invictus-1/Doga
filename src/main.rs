@@ -227,7 +227,8 @@ fn run_player() {
     {
         let m = mpv.clone();
         let had_args = !args.is_empty() && !settings_page;
-        std::thread::spawn(move || ipc_loop(m, rx, had_args));
+        let placement = saved_placement(&read_settings(&data));
+        std::thread::spawn(move || ipc_loop(m, rx, had_args, placement));
     }
 
     step("event loop running");
@@ -350,7 +351,7 @@ fn wait_for_a_slow_player() {
 
 /// Files from other launches, and drops on the player window.
 /// `had_args`: this launch opened files itself (the first of an Explorer multi-select).
-fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bool) {
+fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bool, placement: String) {
     // take over drops once the player window exists
     let t0 = std::time::Instant::now();
     let hwnd = loop {
@@ -362,13 +363,28 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
+    sys::restore(hwnd, &placement);
     ipc::take_drops(hwnd);
+    let mut last = String::new();
+    let mut remember = || {
+        if let Some(saved) = sys::window_state(hwnd) {
+            if saved != last && m.get_prop("fullscreen").as_deref() == Some("no")
+                && m.command(&["script-message-to", "doga", "doga-window", &saved]).is_ok() {
+                last = saved;
+            }
+        }
+    };
+    remember();
 
     // Selecting several files and pressing Enter with Dōga closed starts one launch per file:
     // this one has the first, the rest arrive here a moment later and must queue behind it.
     let mut last_open = had_args.then(std::time::Instant::now);
     for ev in rx {
         match ev {
+            ipc::Event::WindowChanged => {
+                ipc::window_sampled();
+                remember();
+            }
             ipc::Event::Open(files) if files.first().map(String::as_str) == Some(SETTINGS) => {
                 let _ = m.command(&["script-message-to", "doga", "doga-settings"]);
                 if hwnd != 0 {
@@ -404,6 +420,10 @@ fn find_up(start: &Path, rels: &[&str]) -> Option<PathBuf> {
     start.ancestors().take(5).flat_map(|d| rels.iter().map(move |r| d.join(r))).find(|p| p.is_file())
 }
 
+
+fn saved_placement(settings: &str) -> String {
+    json_str_field(settings, "placement").unwrap_or_default().replace("\\\\", "\\")
+}
 
 fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: bool) {
     let p = |x: &Path| x.to_string_lossy().replace('\\', "/");
@@ -444,16 +464,19 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt("idle", "yes");
     m.opt("keep-open", "yes");
     m.opt("autofit-larger", "90%x90%");
-    // Open the way it was last left: maximized, or windowed and fitted to the video.
-    // (Fullscreen is never restored.) Applied before the window exists, so no jump.
+    // Preserve the old launch behaviour until we have a normal rectangle.
     let settings = read_settings(data);
-    if settings.contains("\"maximized\":true") {
+    let screen = sys::saved_screen(&saved_placement(&settings));
+    if let Some(i) = screen {
+        m.opt("screen", &i.to_string());
+        m.opt("auto-window-resize", "no");
+    } else if settings.contains("\"maximized\":true") {
         m.opt("window-maximized", "yes");
     }
     // Open on the monitor it was last on. mpv on Windows numbers screens in EnumDisplayMonitors
     // order, so find the saved device's number in that same list. `fs-screen` stays at its
     // default: fullscreen then covers whichever monitor the window is on, also after a drag.
-    if let Some(d) = json_str_field(&settings, "display").map(|v| v.replace("\\\\", "\\")) {
+    if let Some(d) = json_str_field(&settings, "display").filter(|_| screen.is_none()).map(|v| v.replace("\\\\", "\\")) {
         if let Some(i) = sys::monitors().iter().position(|n| n.eq_ignore_ascii_case(&d)) {
             m.opt("screen", &i.to_string());
         }

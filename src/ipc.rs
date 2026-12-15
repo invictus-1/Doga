@@ -102,6 +102,7 @@ const WM_TAKE_DROPS: u32 = 0x8000 + 0x44; // WM_APP + 'D'
 const TAG: usize = 0x444F_4741; // "DOGA"
 
 pub enum Event {
+    WindowChanged,
     /// Files from another launch (empty: just come to the front).
     Open(Vec<String>),
     /// Files dropped on the player window at client (x, y).
@@ -214,6 +215,12 @@ pub fn raise(hwnd: isize) {
     }
 }
 
+static QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn window_sampled() {
+    QUEUED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     let prev = *PREV_PROC.get().unwrap_or(&0);
     match m {
@@ -222,6 +229,13 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
             RevokeDragDrop(h);
             DragAcceptFiles(h, 1);
             0
+        }
+        0x0047 => { // WM_WINDOWPOSCHANGED, including Snap, minimize and maximize
+            let result = CallWindowProcW(prev, h, m, w, l);
+            if !QUEUED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                send(Event::WindowChanged);
+            }
+            result
         }
         WM_DROPFILES => {
             let drop = w as *mut c_void;
