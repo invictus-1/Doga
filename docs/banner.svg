@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 292" width="1280" height="292" role="img" aria-label="Dōga. A video player for Windows and Android.">
+<defs>
+ <radialGradient id="screen" cx=".77" cy=".4" r=".67"><stop stop-color="#32204e"/><stop offset=".65" stop-color="#14101e"/><stop offset="1" stop-color="#0b0912"/></radialGradient>
+ <linearGradient id="light" x2=".8" y2="1"><stop stop-color="#eedfff"/><stop offset="1" stop-color="#ac69ff"/></linearGradient>
+ <pattern id="mesh" width="17" height="17" patternUnits="userSpaceOnUse"><circle cx="3" cy="3" r="1.7" fill="#c79aff" opacity=".24"/></pattern>
+</defs>
+<path fill="url(#screen)" d="M0 0H1280V292H0Z"/>
+<path fill="url(#mesh)" d="M645 0H1280V292H645Z"/>
+<text x="58" y="146" font-size="86" font-family="Yu Gothic, sans-serif" font-weight="700" fill="url(#light)">動画</text>
+<text x="268" y="148" font-size="100" font-family="Segoe UI, sans-serif" letter-spacing="-4" font-weight="600" fill="#f5efff">Dōga</text>
+<text x="67" y="214" font-size="27" font-family="Segoe UI, sans-serif" fill="#cdc2e3">Video player for Windows and Android</text>
+<path d="M818 42H721L706 57V104M1123 42H1210V104M706 186V248H803M1111 248H1195L1210 233V186" fill="none" stroke="#b57bff" stroke-width="4"/>
+<path fill="#110d20" stroke="#6e4f90" d="M925 58H998L1045 105V178L998 225H925L878 178V105Z"/>
+<path fill="url(#light)" d="M938 98L1006 141L938 184Z"/>
+<path d="M684 257H1231" stroke="#655473" stroke-width="5"/>
+<path d="M684 257H872" stroke="#b57bff" stroke-width="5"/>
+<circle cx="872" cy="257" r="9" fill="#d2aeff"/>
+</svg>

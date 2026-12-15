@@ -1,6 +1,10 @@
+![Dōga for Windows and Android](docs/banner.svg)
+
 # Dōga
 
 A video player for Windows and Android that plays the file exactly as it was made: no colour "enhancement", no gain tricks, no feature bloat.
+
+[Install](#install) · [Build and run](#build-and-run)
 
 ![Dōga playing an episode in the Nightshade theme, with the controls and the playlist panel open](docs/screenshots/player.png)
 
@@ -38,7 +42,7 @@ The video in these pictures is a set of test clips drawn for this page.
 | --- | --- |
 | **B** / Shift+B | next / previous audio track |
 | **V** / Shift+V | next / previous subtitle track (Off is part of the cycle) |
-| Space, click | play / pause (a video that has ended plays again from the start) |
+| Space, the play button, media keys | play / pause (a video that has ended plays again from the start) |
 | Right-click | menu: open, library, directories, audio, subtitles (+ delay), video (aspect, rotate, deinterlace, screenshot, copy frame), speed, theme, playlist, info, fullscreen, always on top |
 | ← / → | 5 seconds back / forward |
 | Shift+← / → or , / . | one frame |
@@ -147,7 +151,7 @@ When something goes wrong, Dōga writes down what, in which part of Dōga, and w
 - On Windows, Dōga says once, at the next start, when it didn't close properly.
 - A Dōga that runs as administrator keeps no list.
 
-On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file at its first start.
+On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file when it starts. If that fails, Settings › Problems says so, and it tries again at every start.
 
 ## Updates
 
