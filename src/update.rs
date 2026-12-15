@@ -239,8 +239,7 @@ pub fn spawn_daily_check(m: Arc<Mpv>, data: PathBuf) {
     if PUBLIC_KEY.is_empty() {
         return;
     }
-    // the installer that brought this version is done with: don't leave it in the temp folder
-    let _ = std::fs::remove_file(std::env::temp_dir().join(format!("Doga-Setup-{VERSION}.exe")));
+    // An installer name under TEMP alone does not establish ownership.
     if crate::read_settings(&data).contains("\"updates\":false") {
         return;
     }
@@ -300,6 +299,62 @@ pub fn spawn_check_now(m: Arc<Mpv>, data: PathBuf) {
     });
 }
 
+// The staging directory is new for each attempt. Keep the directory and
+// the checked file open without delete sharing until CreateProcess returns.
+fn stage(parent: &Path, version: &str, data: &[u8]) -> std::io::Result<(PathBuf, std::fs::File, std::fs::File)> {
+    use std::fs::{self, OpenOptions};
+    use std::io::{Read, Write};
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const OPEN_REPARSE_POINT: u32 = 0x00200000;
+    const BACKUP_SEMANTICS: u32 = 0x02000000;
+    let refused = || std::io::Error::from(std::io::ErrorKind::InvalidData);
+    if version.split('.').count() != 3 || !version.split('.').all(|n| n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u16>().is_ok()) {
+        return Err(refused());
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let dir = parent.canonicalize()?.join(format!("doga-update-{}-{stamp}", std::process::id()));
+    fs::create_dir(&dir)?;
+    let folder = OpenOptions::new().access_mode(0).share_mode(3)
+        .custom_flags(OPEN_REPARSE_POINT | BACKUP_SEMANTICS).open(&dir)?;
+    let meta = folder.metadata()?;
+    if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
+        return Err(refused());
+    }
+    let exe = dir.join(format!("Doga-Setup-{version}.exe"));
+    {
+        let mut out = OpenOptions::new().create_new(true).write(true).share_mode(0).open(&exe)?;
+        out.write_all(data)?;
+        out.sync_all()?;
+    }
+    let mut held = OpenOptions::new().read(true).share_mode(1).custom_flags(OPEN_REPARSE_POINT).open(&exe)?;
+    let meta = held.metadata()?;
+    if !meta.is_file() || meta.file_attributes() & 0x400 != 0 || meta.len() != data.len() as u64 {
+        return Err(refused());
+    }
+    let mut buf = vec![0u8; 64 << 10];
+    for part in data.chunks(buf.len()) {
+        held.read_exact(&mut buf[..part.len()])?;
+        if &buf[..part.len()] != part {
+            return Err(refused());
+        }
+    }
+    Ok((exe, folder, held))
+}
+
+#[test]
+fn staged_bytes_stay_locked_and_distinct() {
+    use std::fs::{self, OpenOptions};
+    let root = std::env::temp_dir();
+    let name = "99.0.0";
+    assert!(stage(&root, "not-a-setup", b"sample").is_err());
+    let (one, _dir, _held) = stage(&root, name, b"sample one").unwrap();
+    let (two, _other_dir, _other) = stage(&root, name, b"sample two").unwrap();
+    assert_ne!(one, two);
+    assert_eq!(fs::read(&one).unwrap(), b"sample one");
+    assert_eq!(fs::read(&two).unwrap(), b"sample two");
+    assert_eq!(OpenOptions::new().write(true).open(&one).unwrap_err().raw_os_error(), Some(32));
+}
+
 /// User clicked "Update": download, verify, hand over to the installer, quit.
 pub fn spawn_install(m: Arc<Mpv>) {
     static BUSY: Mutex<()> = Mutex::new(());
@@ -342,15 +397,16 @@ pub fn spawn_install(m: Arc<Mpv>) {
             note(Problem::Refused, Detail::None);
             return fail(&m, "signature check failed, so nothing was installed");
         }
-        let path = std::env::temp_dir().join(format!("Doga-Setup-{}.exe", rel.version));
-        if let Err(e) = std::fs::write(&path, &exe) {
-            note(Problem::Disk, &e);
-            return fail(&m, "couldn't save the installer");
-        }
+        let (path, _folder, _held) = match stage(&std::env::temp_dir(), &rel.version, &exe) {
+            Ok(held) => held,
+            Err(e) => {
+                note(Problem::Disk, &e);
+                return fail(&m, "couldn't save the installer");
+            }
+        };
         // The signature says who made it, not when: an old setup must not come back as a new one.
         if sys::file_version(&path) != parse_version(&rel.version) {
             note(Problem::Refused, Detail::None);
-            let _ = std::fs::remove_file(&path);
             return fail(&m, "it isn't the version it says it is, so nothing was installed");
         }
         if std::env::var_os("DOGA_UPDATE_DRYRUN").is_some() {
