@@ -261,7 +261,7 @@ fn run_player() {
                     }
                 }
                 // only Dōga's own pages, never an arbitrary URL from a message
-                Some("doga-open-url") if args.get(1).is_some_and(|u| u.starts_with("https://github.com/invictus-1/Doga")) => {
+                Some("doga-open-url") if args.get(1).is_some_and(|u| own_page(u)) => {
                     open_outside(&args[1])
                 }
                 Some("doga-thumb") => {
@@ -303,6 +303,20 @@ fn run_player() {
 fn cannot_start(why: &str) {
     problems::finish();
     win::message_box("Dōga", why);
+}
+
+fn own_page(url: &str) -> bool {
+    matches!(url, "https://github.com/invictus-1/Doga"
+        | "https://github.com/invictus-1/Doga#licence"
+        | "https://github.com/invictus-1/Doga/releases/latest")
+}
+
+#[test]
+fn only_the_three_ui_links() {
+    for suffix in ["", "#licence", "/releases/latest"] {
+        assert!(own_page(&format!("https://github.com/invictus-1/Doga{suffix}")));
+    }
+    assert!(!own_page("https://github.com/invictus-1/DogaOther"));
 }
 
 /// A folder in Explorer, or a page in the browser.
