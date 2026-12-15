@@ -116,12 +116,14 @@ fn main() {
         return;
     }
     // An installer is this same exe with a payload appended.
-    if let Some(payload) = pack::Payload::open_self() {
-        win::system_libraries_only();
-        setup::run_installer(payload);
-        return;
+    match pack::Payload::open_self() {
+        Ok(Some(payload)) => {
+            win::system_libraries_only();
+            setup::run_installer(payload);
+        }
+        Ok(None) => run_player(),
+        Err(()) => win::message_box("Dōga", "Could not read the program. Please get a fresh copy."),
     }
-    run_player();
 }
 
 /// Opens the Settings page. Also what a second launch hands over in place of a file.

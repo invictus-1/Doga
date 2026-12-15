@@ -18,6 +18,73 @@ use crate::sys;
 const MAGIC: &[u8; 8] = b"DOGAPAK1";
 const FOOTER: u64 = 8 + 4 + 8 + 8;
 
+/// Exact, case-sensitive names shared by packing, reading and the uninstaller.
+/// Add new interface assets here when adding them to the project.
+pub const ASSETS: &[&str] = &[
+    "libmpv-2.dll",
+    "ui/doga.lua",
+    "ui/input.conf",
+    "ui/installer.lua",
+    "ui/kit.lua",
+    "ui/fonts/ChakraPetch-Medium.ttf",
+    "ui/fonts/ChakraPetch-Regular.ttf",
+    "ui/fonts/ChakraPetch-SemiBold.ttf",
+    "ui/fonts/JetBrainsMono-Medium.ttf",
+    "ui/fonts/JetBrainsMono-Regular.ttf",
+    "ui/fonts/JetBrainsMono-SemiBold.ttf",
+    "ui/fonts/NotoSans-SemiBold.ttf",
+    "ui/licenses/OFL-ChakraPetch.txt",
+    "ui/licenses/OFL-JetBrainsMono.txt",
+    "ui/licenses/OFL-NotoSans.txt",
+    "ui/licenses/LICENSE.txt",
+    "ui/licenses/ADDITIONAL-TERMS.md",
+    "ui/licenses/THIRD_PARTY.md",
+];
+
+fn known_assets<'a>(paths: impl Iterator<Item = &'a str>) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    paths.into_iter().all(|p| ASSETS.contains(&p) && seen.insert(p)) && seen.len() == ASSETS.len()
+}
+
+#[test]
+fn exact_asset_list() {
+    let mut files = Vec::new();
+    walk(Path::new("ui"), Path::new(""), &mut files);
+    let mut names: Vec<_> = files.iter().map(|(s, _)| s.as_str()).collect();
+    names.extend(["libmpv-2.dll", "ui/licenses/LICENSE.txt", "ui/licenses/ADDITIONAL-TERMS.md", "ui/licenses/THIRD_PARTY.md"]);
+    assert!(known_assets(names.iter().copied()));
+    for extra in ["ui/note.txt", "ui/doga.lua", "ui/../other", "ui/name:stream"] {
+        assert!(!known_assets(names.iter().copied().chain([extra])));
+    }
+}
+
+#[test]
+fn tiny_payload_roundtrip() {
+    use std::io::Write;
+    let mut bytes = vec![0; 1 + ASSETS.len()];
+    let start = bytes.len() as u64;
+    for (i, name) in ASSETS.iter().enumerate() {
+        bytes.extend((name.len() as u32).to_le_bytes());
+        bytes.extend(name.as_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend(1u64.to_le_bytes());
+        bytes.extend((i as u64 + 1).to_le_bytes());
+        bytes.push(0);
+    }
+    bytes.extend(start.to_le_bytes());
+    bytes.extend((ASSETS.len() as u32).to_le_bytes());
+    bytes.extend(1u64.to_le_bytes());
+    bytes.extend(MAGIC);
+    let dir = std::env::temp_dir().join(format!("doga-index-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for valid in [true, false] {
+        let path = dir.join(format!("{valid}.bin"));
+        if !valid { bytes.drain(start as usize..bytes.len() - FOOTER as usize - 1); }
+        File::create_new(&path).unwrap().write_all(&bytes).unwrap();
+        assert_eq!(Payload::open(&path).is_some(), valid);
+    }
+}
+
 pub struct Entry {
     pub path: String,
     pub raw: u64,
@@ -41,9 +108,14 @@ fn u64le(b: &[u8]) -> u64 {
 
 impl Payload {
     /// The payload appended to this executable, if any.
-    pub fn open_self() -> Option<Payload> {
-        let exe = std::env::current_exe().ok()?;
-        Payload::open(&exe)
+    pub fn open_self() -> Result<Option<Payload>, ()> {
+        let exe = std::env::current_exe().map_err(|_| ())?;
+        let mut f = File::open(&exe).map_err(|_| ())?;
+        f.seek(SeekFrom::End(-8)).map_err(|_| ())?;
+        let mut magic = [0; 8];
+        f.read_exact(&mut magic).map_err(|_| ())?;
+        if &magic != MAGIC { return Ok(None); }
+        Payload::open(&exe).map(Some).ok_or(())
     }
 
     pub fn open(file: &Path) -> Option<Payload> {
@@ -59,7 +131,8 @@ impl Payload {
             return None;
         }
         let (index_off, count, exe_len) = (u64le(&foot[0..]), u32le(&foot[8..]) as usize, u64le(&foot[12..]));
-        if index_off > len - FOOTER || exe_len > index_off {
+        if count != ASSETS.len() || index_off > len - FOOTER || len - FOOTER - index_off > 64 * 1024
+            || exe_len > index_off || exe_len > 64 << 20 {
             return None;
         }
         let mut index = vec![0u8; (len - FOOTER - index_off) as usize];
@@ -68,7 +141,7 @@ impl Payload {
         let mut entries = Vec::with_capacity(count.min(4096));
         let mut p = 0usize;
         for _ in 0..count {
-            let n = u32le(index.get(p..)?) as usize;
+            let n = u32le(index.get(p..p + 4)?) as usize;
             p += 4;
             let path = String::from_utf8(index.get(p..p + n)?.to_vec()).ok()?;
             p += n;
@@ -76,6 +149,20 @@ impl Payload {
             entries.push(Entry { path, raw: u64le(&b[0..]), packed: u64le(&b[8..]), offset: u64le(&b[16..]), algo: b[24] });
             p += 25;
         }
+        if p != index.len() || !known_assets(entries.iter().map(|e| e.path.as_str())) {
+            return None;
+        }
+        let mut next = exe_len;
+        let mut total = 0u64;
+        for e in &entries {
+            total = total.checked_add(e.raw)?;
+            if e.offset != next || e.packed > e.raw || total > 512 << 20
+                || !(e.algo == 0 && e.packed == e.raw || e.algo == sys::XPRESS_HUFF as u8) {
+                return None;
+            }
+            next = next.checked_add(e.packed)?;
+        }
+        if next != index_off { return None; }
         Some(Payload { file: file.to_path_buf(), exe_len, entries })
     }
 
@@ -130,6 +217,9 @@ pub fn build(out: &Path, root: &Path) -> Result<(), String> {
     walk(&root.join("ui"), root, &mut files);
     for (name, src) in [("LICENSE.txt", "LICENSE"), ("ADDITIONAL-TERMS.md", "ADDITIONAL-TERMS.md"), ("THIRD_PARTY.md", "THIRD_PARTY.md")] {
         files.push((format!("ui/licenses/{name}"), root.join(src)));
+    }
+    if !known_assets(files.iter().map(|(name, _)| name.as_str())) {
+        return Err("Check the interface files against ASSETS in src/pack.rs before packaging.".into());
     }
     for (_, p) in &files {
         if !p.is_file() {
