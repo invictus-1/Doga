@@ -245,6 +245,15 @@ fn run_player() {
                 Some("doga-lib-add") => add_folder_dialog(&mpv),
                 Some("doga-update-install") => update::spawn_install(mpv.clone()),
                 Some("doga-update-check") => update::spawn_check_now(mpv.clone(), data.clone()),
+                Some("doga-network-ask") if args.len() == 3 && args[1].parse::<u64>().is_ok() && matches!(args[2].as_str(), "web" | "share") => {
+                    let web = args[2] == "web";
+                    let (m, id) = (mpv.clone(), args[1].clone());
+                    std::thread::spawn(move || {
+                        let owner = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
+                        let answer = if sys::ask_playlist(owner, web) { "yes" } else { "no" };
+                        let _ = m.command(&["script-message-to", "doga", "doga-network-answer", &id, answer]);
+                    });
+                }
                 Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| mpv.command(&["set", "clipboard/text", report]).is_ok()),
                 Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),

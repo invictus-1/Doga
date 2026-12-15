@@ -2383,8 +2383,8 @@ local function section_rows(name)
     rows[#rows + 1] = row('Same tracks for a whole series', 'The audio and subtitles you pick follow to the next episodes', onoff('series_tracks'))
     if not OPT.android then
       rows[#rows + 1] = row('Web streams', cfg.web_streams
-        and 'Dōga connects to the sites in playlists you open, and they see your IP address. Only open ones you trust.'
-        or 'Lets playlists you open (.m3u, .m3u8, .pls) play from the internet. Those sites then see your IP address.', onoff('web_streams'))
+        and 'Dōga asks before the first stream. Sites can see your IP address and redirect to your home network.'
+        or 'Allow web streams in playlists you open. Dōga will ask before connecting.', onoff('web_streams'))
     end
   elseif name == 'Subtitles' then
     rows[#rows + 1] = row('Size', 'Scales plain and styled subtitles alike', function(rx, y, clip)
@@ -2730,8 +2730,7 @@ function st.keep_place()
   mp.command(over and 'delete-watch-later-config' or 'write-watch-later-config')
 end
 mp.add_hook('on_unload', 50, function() st.keep_place() end)
--- A playlist may only lead to files on this PC or the home network: opening a \\server elsewhere
--- would send it the Windows sign-in. (Web addresses are off in the engine.)
+-- Keep the existing restrictions even after the person agrees to network use.
 function st.leads_away(path, list)
   if not list or list == '' then return false end
   -- a file in an archive: where the archive is, with %5C and the like spelled out
@@ -2782,23 +2781,78 @@ function st.open_web()
   mp.set_property('file-local-options/stream-lavf-o', allow)
   mp.set_property('file-local-options/demuxer-lavf-o', allow .. string.format(',format_whitelist=%%%d%%%s', #ok, ok))
 end
-mp.add_hook('on_load', 40, function()
-  local path, list = mp.get_property('path') or '', mp.get_property('playlist-path') or ''
-  st.blocked = nil
-  if st.web(path) and st.hand[list] then
-    if cfg.web_streams then return st.open_web() end
-    st.blocked = 'It plays from the internet. Settings › Playback › Web streams allows that.'
-  elseif st.leads_away(path, list) then
-    st.blocked = 'It leads to another computer or website. Dōga only plays files.'
-  end
-  if st.blocked then return mp.set_property('stream-open-filename', 'not-allowed://') end
+function st.open_local(path, list)
   local as = st.open_as(path)
   if not as then return end
-  if as == 'playlist' and list == '' and not OPT.android then st.hand[path] = true end
+  if as == 'playlist' and list == '' and not OPT.android then st.hand[path] = {} end
   for k, v in pairs({ ['access-references'] = 'yes', demuxer = as, ['sub-demuxer'] = 'lavf', ['audio-demuxer'] = 'lavf', ['cover-art-auto'] = 'no' }) do
     mp.set_property('file-local-options/' .. k, v)
   end
-end)
+end
+
+-- The decision belongs to this opening, never to a saved URL or setting.
+-- No metadata probe of a share and no web options before consent.
+do
+  local serial, pending = 0, nil
+  local function refuse(why)
+    st.blocked = why or 'Network access was not allowed for this playlist.'
+    mp.set_property('stream-open-filename', 'not-allowed://')
+  end
+  local function share(path)
+    for _ = 1, 8 do
+      local inner = path:match('^archive://([^|]*)')
+      if not inner then return path:find('^[/\\][/\\]') ~= nil end
+      path = inner:gsub('%%(%x%x)', function(h) return string.char(tonumber(h, 16)) end)
+    end
+    return true
+  end
+  local function play(q)
+    if not q.choice[q.kind] then return refuse() end
+    if q.web then
+      if not cfg.web_streams then return refuse() end
+      return st.open_web()
+    end
+    st.open_local(q.path, q.list)
+  end
+  function st.network_answer(id, answer)
+    local q = pending
+    if not q or q.id ~= id then return end
+    pending = nil
+    if q.timer then q.timer:kill() end
+    q.choice[q.kind] = answer == 'yes' and st.hand[q.list] == q.choice
+      and mp.get_property('path') == q.path and mp.get_property('playlist-path') == q.list
+    local ok = pcall(play, q)
+    if not ok then refuse() end
+    q.hook:cont()
+  end
+  mp.register_script_message('doga-network-answer', st.network_answer)
+  mp.add_hook('on_load', 40, function(hook)
+    local path, list = mp.get_property('path') or '', mp.get_property('playlist-path') or ''
+    st.blocked = nil
+    if list == '' then return st.open_local(path, list) end
+    local choice, web = st.hand[list], st.web(path)
+    if web and choice then
+      if not cfg.web_streams then
+        return refuse('It plays from the internet. Settings › Playback › Web streams allows that.')
+      end
+    elseif st.leads_away(path, list) then
+      return refuse('It leads to another computer or website. Dōga only plays files.')
+    elseif not share(path) then
+      return st.open_local(path, list)
+    end
+    if OPT.android or not choice or pending then return refuse() end
+    local q = { hook = hook, choice = choice, path = path, list = list, web = web }
+    q.kind = web and 'web' or 'share'
+    if choice[q.kind] ~= nil then return play(q) end
+    serial = serial + 1
+    q.id = tostring(serial)
+    hook:defer()
+    pending = q
+    q.timer = mp.add_timeout(120, function() st.network_answer(q.id, 'no') end)
+    local ok, sent = pcall(mp.commandv, 'script-message-to', 'main', 'doga-network-ask', q.id, q.kind)
+    if not ok or not sent then st.network_answer(q.id, 'no') end
+  end)
+end
 mp.add_hook('on_load', 50, function()
   if st.handle(mp.get_property('path')) then mp.set_property('file-local-options/resume-playback', 'no') end
 end)

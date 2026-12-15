@@ -605,6 +605,17 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
+/// No is the default. The host never needs the address or title.
+pub fn ask_playlist(owner: isize, web: bool) -> bool {
+    let t = wide(OsStr::new(if web {
+        "Allow web streams in this playlist?\n\nSites can see your IP address. Redirects can also reach devices on your home network.\n\nChoose Yes only if you trust this playlist. This applies to all its web streams until you reopen it."
+    } else {
+        "Allow this playlist to open shared files?\n\nWindows may send sign-in information to another computer. On public Wi-Fi someone could impersonate a home server.\n\nChoose Yes only if you trust this playlist and network. This applies to all its shared files until you reopen it."
+    }));
+    let c = wide(OsStr::new("Dōga · Playlist network access"));
+    unsafe { MessageBoxW(owner as *mut c_void, t.as_ptr(), c.as_ptr(), 0x4 | 0x30 | 0x100) == 6 }
+}
+
 /// Yes/No question box; true for Yes.
 pub fn ask(title: &str, text: &str) -> bool {
     let (t, c) = (wide(OsStr::new(text)), wide(OsStr::new(title)));
