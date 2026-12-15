@@ -4124,6 +4124,8 @@ local function on_left(e)
     render() -- make sure zones match what's on screen
     local z = hit()
     local now = mp.get_time()
+    -- a click that closes or uses a menu must not count as half of a double click (fullscreen)
+    if st.settings or st.cm or st.menu or st.L.on then st.menu_click = now end
     if st.settings then
       if st.capture and not (z and z.id == 'set-key') then stop_capture() end
       if z and SET_ACT[z.id] then SET_ACT[z.id](z)
@@ -4151,10 +4153,7 @@ local function on_left(e)
       end
       st.touch_until = now + 4
     end
-    if not z then
-      if not st.idle then st.play_pause() end
-      return
-    end
+    if not z then return end -- a single click on the picture does nothing (Space pauses, a double click is fullscreen)
     if z.id == 'seek' and st.dur > 0 then
       st.drag = { id = 'seek', sx = z.data.sx, sw = z.data.sw, t = st.pos }
       seek_drag_update(false)
@@ -4340,10 +4339,13 @@ mp.add_key_binding(nil, 'sub-delay-plus', function()
   mp.commandv('add', 'sub-delay', 0.05)
   osd('subs', 'Subtitle delay', string.format('%+.2fs', mp.get_property_number('sub-delay') or 0))
 end, { repeatable = true })
+-- A double click on the picture toggles fullscreen. Not on a control, a menu or a playlist row
+-- (rows have their own double-click timer), and not when its first click closed a menu.
 mp.add_key_binding(nil, 'dblclick', function()
-  local z = hit()
-  if z and z.id == 'pl-row' then return end -- handled by the click timer
-  if not z and not st.idle and not OPT.android then mp.commandv('cycle', 'fullscreen') end
+  if OPT.android or st.idle or st.settings or st.cm or st.menu or st.L.on or st.drag or hit() then return end
+  local gap = (mp.get_property_number('input-doubleclick-time', 300) or 300) / 1000
+  if st.menu_click and mp.get_time() - st.menu_click <= gap then return end
+  mp.commandv('cycle', 'fullscreen')
 end)
 mp.add_key_binding(nil, 'settings', function()
   if st.settings then close_settings() else open_settings() end
