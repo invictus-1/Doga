@@ -46,6 +46,10 @@ fn fwd(p: &Path) -> String {
 
 pub fn run_installer(pl: Payload) {
     let tmp = std::env::temp_dir().join(format!("doga-setup-{}", std::process::id()));
+    if std::fs::create_dir(&tmp).is_err() {
+        win::message_box("Dōga Setup", "Could not make a fresh temporary folder. Please start Setup again.");
+        return;
+    }
     // Unpack on a worker while a native placeholder window is already on screen.
     let k = sys::dpi_scale();
     let (cw, ch) = ((880.0 * k).round() as i32, (560.0 * k).round() as i32);
@@ -235,7 +239,8 @@ fn unpack(pl: &Payload, to: &Path) -> Result<(), String> {
             std::fs::create_dir_all(d).map_err(|x| x.to_string())?;
         }
         let data = pl.read(e).ok_or_else(|| format!("damaged entry {}", e.path))?;
-        std::fs::write(&dst, data).map_err(|x| format!("{}: {x}", dst.display()))?;
+        use std::io::Write;
+        std::fs::File::create_new(&dst).and_then(|mut f| f.write_all(&data)).map_err(|x| format!("{}: {x}", dst.display()))?;
     }
     Ok(())
 }
@@ -268,7 +273,8 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
     // or a power cut on the way leaves the Dōga that was there.
     let mut swap = Swap::default();
     progress(m, 0.0, "Copying the player");
-    std::fs::write(swap.add(&target_exe), &exe).map_err(|e| format!("Could not write doga.exe: {e}"))?;
+    use std::io::Write;
+    swap.reserve(&target_exe).and_then(|mut f| f.write_all(&exe)).map_err(|e| format!("Could not write doga.exe: {e}"))?;
     done += exe.len() as u64;
 
     for (rel, size) in &files {
@@ -279,11 +285,11 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
-        copy_with_progress(&src, &swap.add(&dst), |n| progress(m, file_share * (done + n) as f64 / total as f64, label))
+        copy_with_progress(&src, swap.reserve(&dst).map_err(|e| e.to_string())?, |n| progress(m, file_share * (done + n) as f64 / total as f64, label))
             .map_err(|e| format!("Could not copy {rel}: {e}"))?;
         done += size;
     }
-    std::fs::write(swap.add(&dir.join(MARKER)), VERSION).map_err(|e| e.to_string())?;
+    swap.reserve(&dir.join(MARKER)).and_then(|mut f| f.write_all(VERSION.as_bytes())).map_err(|e| e.to_string())?;
     swap.finish().map_err(|e| format!("Could not replace the old files, so they were left as they are: {e}"))?;
 
     let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), Some("Registering the uninstaller")]
@@ -330,10 +336,22 @@ impl Swap {
         PathBuf::from(s)
     }
 
-    /// Where to write the new version of `p`.
+    #[cfg(test)]
     fn add(&mut self, p: &Path) -> PathBuf {
         self.0.push(p.to_path_buf());
         Swap::beside(p, ".new")
+    }
+
+    fn reserve(&mut self, p: &Path) -> std::io::Result<std::fs::File> {
+        // A previous recovery copy belongs to the previous run. Don't replace it.
+        match std::fs::symlink_metadata(Self::beside(p, ".old")) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "A previous backup is still here")),
+        }
+        let f = std::fs::File::create_new(Self::beside(p, ".new"))?;
+        self.0.push(p.to_owned());
+        Ok(f)
     }
 
     /// Put every new file in place, or on any error put the old ones back.
@@ -373,10 +391,22 @@ impl Drop for Swap {
     }
 }
 
-fn copy_with_progress(src: &Path, dst: &Path, mut tick: impl FnMut(u64)) -> std::io::Result<()> {
+#[test]
+fn previous_files_are_not_reserved() {
+    let dir = std::env::temp_dir().join(format!("doga-reserve-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for suffix in [".old", ".new"] {
+        let path = dir.join(format!("sample{suffix}"));
+        std::fs::File::create_new(Swap::beside(&path, suffix)).unwrap();
+        let mut swap = Swap::default();
+        assert!(swap.reserve(&path).is_err());
+        assert!(swap.0.is_empty());
+    }
+}
+
+fn copy_with_progress(src: &Path, mut w: std::fs::File, mut tick: impl FnMut(u64)) -> std::io::Result<()> {
     use std::io::{Read, Write};
     let mut r = std::fs::File::open(src)?;
-    let mut w = std::fs::File::create(dst)?;
     let mut buf = vec![0u8; 4 << 20];
     let mut n = 0u64;
     loop {
@@ -439,7 +469,13 @@ pub fn run_uninstaller(args: &[String]) {
         None => {
             let here = me.parent().map(Path::to_path_buf).unwrap_or_default();
             let tmp = std::env::temp_dir().join(format!("doga-uninstall-{}.exe", std::process::id()));
-            if std::fs::copy(&me, &tmp).is_ok() {
+            let copy = || -> std::io::Result<()> {
+                let mut src = std::fs::File::open(&me)?;
+                let mut dst = std::fs::File::create_new(&tmp)?;
+                std::io::copy(&mut src, &mut dst)?;
+                dst.sync_all()
+            };
+            if copy().is_ok() {
                 let _ = quietly(|| std::process::Command::new(&tmp).arg("--uninstall").arg("--dir").arg(&here).spawn());
             }
             return;
