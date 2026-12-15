@@ -985,9 +985,15 @@ local function draw_menu(vw)
     cols = { st.menu == 'chip-sub' and cols[2] or cols[1] }
     colw = math.min(360 * s, vw - 16 * s - pad * 2)
   end
+  local names, tags = {}, {}
   local function row_h(t)
     if t.files then return ROW_H * s end
-    return (t.off or track_meta(t) == '') and 36 * s or ROW_H * s
+    if not names[t] then
+      tags[t] = t.default and text_w('DEFAULT', 10 * s) + 16 * s or 0
+      names[t] = st.lines(t.off and 'Off' or track_name(t), colw - 52 * s - tags[t], 14 * s, 64)
+    end
+    local base = (t.off or track_meta(t) == '') and 36 or ROW_H
+    return (base + 18 * (#names[t] - 1)) * s
   end
   local heights = {}
   for ci, c in ipairs(cols) do
@@ -1033,18 +1039,17 @@ local function draw_menu(vw)
       local my = y + (rh == 36 * s and rh / 2 or 18 * s)
       if sel then fill(diamond(cx + 19 * s, my, 5.5 * s), T.accent)
       else stroke(diamond(cx + 19 * s, my, 5 * s), T.lineStrong, 1.5 * s) end
-      local name = t.off and 'Off' or track_name(t)
-      local tagw = 0
-      if not t.off and t.default then tagw = text_w('DEFAULT', 10 * s) + 16 * s end
-      local nm = fit(name, colw - 48 * s - tagw, 14 * s)
-      txt(cx + 36 * s, my, nm, { size = 14 })
+      local tagw, nm = tags[t], names[t][1]
+      for i, line in ipairs(names[t]) do
+        txt(cx + 36 * s, my + (i - 1) * 18 * s, line, { size = 14 })
+      end
       if tagw > 0 then
         local tx = cx + 36 * s + text_w(nm, 14 * s) + 8 * s
         stroke(rect(tx, my - 7 * s, tagw - 8 * s, 14 * s), T.lineStrong, 1 * s)
         txt(tx + (tagw - 8 * s) / 2, my, 'DEFAULT', { size = 9, weight = 600, an = 5, color = T.muted })
       end
-      if not t.off and rh == ROW_H * s then
-        txt(cx + 36 * s, y + 35 * s, fit(track_meta(t), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
+      if not t.off and track_meta(t) ~= '' then
+        txt(cx + 36 * s, y + (35 + 18 * (#names[t] - 1)) * s, fit(track_meta(t), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
       end
       zone('trk', cx, y, colw, rh, { kind = c.kind, id = t.id })
       y = y + rh
@@ -1648,6 +1653,19 @@ local function pref_items(kind)
   return it
 end
 
+-- Every line selects the same track, even when a single name fills the screen.
+function st.track_rows(items, item)
+  local tail = item.vol and 102 or item.meta and math.min(94, text_w(item.meta, 12)) + 12 or 0
+  if item.meta then item.meta = fit(item.meta, 94, 12) end
+  local lines = st.lines(item.label, CM_W - 54 - tail, 14, 64)
+  item.label = lines[1]
+  items[#items + 1] = item
+  for j = 2, #lines do
+    items[#items + 1] = { label = lines[j], fn = item.fn, keep = item.keep, step = item.step,
+                          continuation = true, on = item.on }
+  end
+end
+
 local function cm_audio()
   local it = {}
   local list = tracks_of('audio')
@@ -1657,14 +1675,14 @@ local function cm_audio()
     it[1] = { header = 'PLAYING TOGETHER' }
     for _, t in ipairs(list) do
       local v = st.mix_vol(t.id)
-      it[#it + 1] = { label = track_name(t), vol = v, check = v > 0, keep = true,
-        fn = function() st.mix_step(t.id) end, step = function(d) st.mix_step(t.id, d) end }
+      st.track_rows(it, { label = track_name(t), vol = v, check = v > 0, keep = true,
+        fn = function() st.mix_step(t.id) end, step = function(d) st.mix_step(t.id, d) end })
     end
     it[#it + 1] = { sep = true }
     it[#it + 1] = { label = 'Play all tracks together', check = true, fn = function() st.mix_off() end }
   else
     for _, t in ipairs(list) do
-      it[#it + 1] = radio(track_name(t), t.selected, function() pick_track('audio', t.id); show_track_osd('audio', t) end, track_meta(t))
+      st.track_rows(it, radio(track_name(t), t.selected, function() pick_track('audio', t.id); show_track_osd('audio', t) end, track_meta(t)))
     end
     if #list > 1 then
       it[#it + 1] = { sep = true }
@@ -1684,7 +1702,7 @@ end
 local function cm_subs()
   local it = { radio('Off', not selected('sub'), function() pick_track('sub', 'no'); show_track_osd('sub', nil) end) }
   for _, t in ipairs(tracks_of('sub')) do
-    it[#it + 1] = radio(track_name(t), t.selected, function() pick_track('sub', t.id); show_track_osd('sub', t) end, track_meta(t))
+    st.track_rows(it, radio(track_name(t), t.selected, function() pick_track('sub', t.id); show_track_osd('sub', t) end, track_meta(t)))
   end
   local d = mp.get_property_number('sub-delay') or 0
   it[#it + 1] = { sep = true }
@@ -1703,7 +1721,7 @@ local function cm_video()
   if #vt > 1 then
     it[#it + 1] = { header = 'TRACK' }
     for _, t in ipairs(vt) do
-      it[#it + 1] = radio(track_name(t), t.selected, function() mp.set_property_number('vid', t.id) end, track_meta(t))
+      st.track_rows(it, radio(track_name(t), t.selected, function() mp.set_property_number('vid', t.id) end, track_meta(t)))
     end
   end
   it[#it + 1] = { header = 'ASPECT RATIO' }
@@ -1911,7 +1929,7 @@ local function cm_panel(items, x, y, w, level)
         txt(right, cy, tail, { size = 12, weight = key and 600 or 400, an = 6, color = it.disabled and T.faint or T.muted })
         right = right - text_w(tail, 12 * s) - 12 * s
       end
-      txt(x + 32 * s, cy, fit(it.label, right - x - 32 * s, 14 * s), { size = 14, color = it.disabled and T.faint or ((it.radio and it.on) and T.accentBright or T.ink) })
+      txt(x + 32 * s, cy, fit(it.label, right - x - 32 * s, 14 * s), { size = 14, color = it.disabled and T.faint or (((it.radio or it.continuation) and it.on) and T.accentBright or T.ink) })
       zone('cm-item', x, ry, w, rh, { level = level, i = i })
       for _, b in ipairs(steps or {}) do zone('cm-step', b[1] - 3 * s, ry, 28 * s, rh, { level = level, i = i, d = b[2] }) end
       rows[i] = { y = ry, h = rh }
