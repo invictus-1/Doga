@@ -1,7 +1,7 @@
 [package]
 name = "doga-android"
 # the same as the Windows app: the problem log reads it here (a test compares them)
-version = "0.13.0"
+version = "0.14.0"
 edition = "2021"
 description = "Dōga for Android: the native half (engine, series, previews). Shares its code with the Windows app."
 publish = false
