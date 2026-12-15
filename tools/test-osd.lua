@@ -1,6 +1,11 @@
 -- Run after ui/doga.lua in the review's isolated Lua harness (no files or windows).
 -- Only the message background uses a filled cut rectangle here. Check the rightmost
 -- point against the screen width in quarter pixels, then check the text survived.
+local title = ('記録'):rep(80) .. ' last'
+local lines = wrap(title, 112, 14, 3)
+assert(#lines == 3 and lines[3]:find('…', 1, true))
+for _, line in ipairs(lines) do assert(text_w(line, 14) <= 112) end
+assert(table.concat(wrap(title, 112, 14, 64)):gsub(' ', '') == title:gsub(' ', ''))
 for _, phone in ipairs({ true, false }) do
   OPT.android = phone
   for _, w in ipairs({ 320, 360, 756, 1280 }) do

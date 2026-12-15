@@ -1308,19 +1308,38 @@ local function friendly_error(err)
 end
 
 -- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
-local function wrap(text, maxw, px, n, mono)
+function st.lines(text, maxw, px, n, mono)
   local lines, cur = {}, ''
+  local function push()
+    if #lines == n - 1 then
+      lines[n] = fit(cur .. '…', maxw, px, mono)
+      return false
+    end
+    lines[#lines + 1], cur = cur, ''
+    return true
+  end
   for word in text:gmatch('%S+') do
-    local try = cur == '' and word or (cur .. ' ' .. word)
-    if cur ~= '' and #lines < n - 1 and text_w(try, px, mono) > maxw then
-      lines[#lines + 1] = cur; cur = word
+    local candidate = cur == '' and word or cur .. ' ' .. word
+    if text_w(candidate, px, mono) <= maxw then
+      cur = candidate
     else
-      cur = try -- the last line takes the rest and is cut below
+      if cur ~= '' and not push() then return lines end
+      -- Japanese titles and machine-generated labels may have no spaces at all.
+      local used = 0
+      for ch in word:gmatch('[%z\1-\127\194-\244][\128-\191]*') do
+        local width = text_w(ch, px, mono)
+        if cur ~= '' and used + width > maxw then
+          if not push() then return lines end
+          used = 0
+        end
+        cur, used = cur .. ch, used + width
+      end
     end
   end
   lines[#lines + 1] = fit(cur, maxw, px, mono)
   return lines
 end
+local wrap = st.lines
 
 local function draw_osd(now)
   if not st.osd or now > st.osd_until then return end
