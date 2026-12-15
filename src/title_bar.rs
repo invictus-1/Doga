@@ -96,7 +96,7 @@ fn high_contrast() -> bool {
 /// colour the bar while the window is still hidden.
 fn wait_for_window() {
     let t0 = Instant::now();
-    while t0.elapsed().as_secs() < 10 {
+    while crate::waiting_for_window(t0.elapsed()) {
         if let Some(h) = engine_window() {
             WINDOW.store(h as isize, SeqCst);
             refresh();
@@ -106,7 +106,7 @@ fn wait_for_window() {
             refresh();
             return;
         }
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(if t0.elapsed().as_secs() < 2 { 2 } else { 50 }));
     }
 }
 

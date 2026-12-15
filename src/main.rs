@@ -337,16 +337,27 @@ fn open_outside(target: &str) {
     }
 }
 
+fn waiting_for_window(elapsed: std::time::Duration) -> bool {
+    elapsed < std::time::Duration::from_secs(30)
+}
+
+#[test]
+fn wait_for_a_slow_player() {
+    use std::time::Duration;
+    assert!(waiting_for_window(Duration::from_millis(29_999)));
+    assert!(!waiting_for_window(Duration::from_secs(30)));
+}
+
 /// Files from other launches, and drops on the player window.
 /// `had_args`: this launch opened files itself (the first of an Explorer multi-select).
 fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bool) {
     // take over drops once the player window exists
     let t0 = std::time::Instant::now();
     let hwnd = loop {
-        if let Some(h) = m.get_prop("window-id").and_then(|s| s.parse::<isize>().ok()) {
+        if let Some(h) = m.get_prop("window-id").and_then(|s| s.parse::<isize>().ok()).filter(|h| *h != 0) {
             break h;
         }
-        if t0.elapsed().as_secs() > 10 {
+        if !waiting_for_window(t0.elapsed()) {
             break 0;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
