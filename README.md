@@ -111,6 +111,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 - **Directories:** the second tab of that page. Add the folders you keep videos in, look through them folder by folder, or take one off the list (the files stay). Dōga looks through them when you first open the page after a launch, and whenever you press Scan. Nothing is scanned until you add a folder, and only file names and dates are kept (`library.json` in the settings folder).
 - **Remove from the playlist:** right-click an entry in the playlist panel and choose "Remove from playlist", for example an episode you've finished. Only the list changes; the file stays where it is. If it was the one playing, the next one starts. Opening the series again lists it again.
 - **When something can't play:** a broken or unsupported file gets a plain message saying which file and why, and the playlist carries on.
+- **Track names** wrap in the audio and subtitle lists. In a scrolling list, any line of a title selects that track.
 - **One window:** opening a video while Dōga is already open plays it in that window. Several files opened together from Explorer become one playlist.
 - **Preferred languages:** right-click › Audio or Subtitles › "For every file" › "Prefer Japanese" (or whichever language is playing). New files then pick that track automatically. Files you've already watched keep the tracks you chose for them.
 - **Play all tracks together:** right-click › Audio › "Play all tracks together" plays every audio track of the file at once, for a commentary track over the show, or game and mic recorded on separate tracks. Each track then gets its own volume (− / +, or the mouse wheel over its row, 0–200%); click a track's name to silence it and again to bring it back. At 100% a track is played as it is, and nothing is turned down to make room for the others, so two loud tracks at full volume can clip. It applies to that file only and is remembered with its resume position. Picking a single track, or pressing B, goes back to one track.
@@ -153,9 +154,15 @@ When something goes wrong, Dōga writes down what, in which part of Dōga, and w
 
 On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file when it starts. If that fails, Settings › Problems says so, and it tries again at every start.
 
+### Playlists and network access on Windows
+
+When you open a playlist (`.m3u`, `.m3u8`, `.pls`), Dōga asks before the first shared file. Windows can send sign-in information to a file server. On public Wi-Fi, leave that access off.
+
+Web streams are off by default in Settings › Playback. If you enable them, Dōga asks separately before the first web stream. Sites can see your IP address and may redirect the player to devices on your home network. Each answer applies to that kind of access until you reopen the playlist.
+
 ## Updates
 
-A few seconds after launch, at most once a day, Dōga asks GitHub whether there's a newer release. That request is the only thing it sends over the network, unless you turn on Web streams (Settings › Playback): then a playlist you open (`.m3u`, `.m3u8`, `.pls`) may play from the internet, and the sites in it see your IP address. If a newer release exists, "Update to x.y.z" appears on the start screen and at the top of the right-click menu, and nothing interrupts what you're watching. Clicking it:
+A few seconds after launch, at most once a day, Dōga asks GitHub whether there's a newer release. If a newer release exists, "Update to x.y.z" appears on the start screen and at the top of the right-click menu, and nothing interrupts what you're watching. Clicking it:
 1. downloads the installer and its signature,
 2. checks the signature against the key built into Dōga, and refuses anything that doesn't match,
 3. updates in place, keeping your settings and choices, and reopens Dōga.
@@ -196,7 +203,7 @@ cargo run -- "D:\Anime\Show - 01.mkv"
 
 Every push and pull request is built and tested by GitHub Actions (`.github/workflows/ci.yml`: `cargo build`, then `cargo test`, on Windows).
 
-Settings, resume positions, recent files, the tracks picked per series (`series.json`), the Continue watching backups (`continue-backups.json`) and the list of problems (`Problems`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. The window opens the way you last left it: maximized, or windowed and fitted to the video. Fullscreen is always manual.
+Settings, resume positions, recent files, the tracks picked per series (`series.json`), the Continue watching backups (`continue-backups.json`) and the list of problems (`Problems`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. On Windows, Dōga remembers the size and position of the window and whether you minimized or maximized it. If the screen or position is no longer available, it uses the main screen. Fullscreen is always manual.
 
 ## Series detection
 
