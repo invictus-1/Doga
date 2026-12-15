@@ -481,6 +481,42 @@ fn forget_problems(data: &Path, admin: bool) -> bool {
     gone()
 }
 
+/// Refuse to start if any interface file is outside the shipped list.
+fn known_ui(dir: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    fn inspect(dir: &Path, rel: &str) -> std::io::Result<bool> {
+        let path = dir.join(rel);
+        let meta = std::fs::symlink_metadata(&path)?;
+        if meta.file_attributes() & 0x400 != 0 { return Ok(false); }
+        if meta.is_file() { return Ok(crate::pack::ASSETS.contains(&rel)); }
+        if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/licenses") {
+            return Ok(false);
+        }
+        for entry in std::fs::read_dir(path)? {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str() else { return Ok(false) };
+            if !inspect(dir, &format!("{rel}/{name}"))? { return Ok(false); }
+        }
+        Ok(true)
+    }
+    match std::fs::symlink_metadata(dir.join("ui")) {
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        Ok(_) => inspect(dir, "ui").unwrap_or(false),
+    }
+}
+
+#[test]
+fn foreign_ui_file_stops_removal() {
+    let dir = std::env::temp_dir().join(format!("doga-inventory-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    assert!(known_ui(&dir));
+    std::fs::create_dir(dir.join("ui")).unwrap();
+    std::fs::File::create_new(dir.join("ui/doga.lua")).unwrap();
+    assert!(known_ui(&dir));
+    std::fs::File::create_new(dir.join("ui/my-notes.txt")).unwrap();
+    assert!(!known_ui(&dir));
+}
+
 fn remove(dir: &Path) {
     let admin = sys::is_admin();
     // Only ever remove a folder the installer made, and that Windows lists as Dōga's.
@@ -498,6 +534,10 @@ fn remove(dir: &Path) {
         sys::info("Dōga", &format!("{} is only a link to another folder, and with administrator rights nothing behind a link is deleted, so nothing was removed. Start this without those rights, or put the folder itself back where the link is.", dir.display()));
         return;
     }
+    if !known_ui(dir) {
+        sys::info("Dōga", "The ui folder contains something Dōga could not identify. Nothing was removed. Check the folder before trying again.");
+        return;
+    }
     if !sys::ask("Uninstall Dōga", "Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept. The list of problems is deleted.") {
         return;
     }
@@ -509,6 +549,10 @@ fn remove(dir: &Path) {
         }
     }
 
+    if !known_ui(dir) {
+        sys::info("Dōga", "The ui folder changed. Nothing was removed.");
+        return;
+    }
     // Files first: only what the installer put there. The marker goes last, and only when the
     // rest is gone, so a run that was blocked can simply be started again.
     let mut ok = true;
@@ -521,7 +565,7 @@ fn remove(dir: &Path) {
             }
         }
         let ui = dir.join("ui");
-        if ui.exists() && std::fs::remove_dir_all(&ui).is_err() {
+        if !known_ui(dir) || (ui.exists() && std::fs::remove_dir_all(&ui).is_err()) {
             ok = false;
         }
         if ok {
