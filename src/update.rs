@@ -132,16 +132,20 @@ fn https_get(url: &str, accept: Option<&str>, mut progress: impl FnMut(u64, u64)
                 break;
             }
             let start = out.len();
+            if n as usize > (512 << 20) - start {
+                return Err(Fault::strange("download too large"));
+            }
+            out.try_reserve(n as usize).map_err(|_| Fault::strange("download too large"))?;
             out.resize(start + n as usize, 0);
             let mut read = 0u32;
             if WinHttpReadData(r.0, out[start..].as_mut_ptr() as *mut c_void, n, &mut read) == 0 {
                 return Err(Fault::reach("download interrupted"));
             }
+            if read == 0 {
+                return Err(Fault::strange("download interrupted"));
+            }
             out.truncate(start + read as usize);
             progress(out.len() as u64, total as u64);
-            if out.len() > 512 << 20 {
-                return Err(Fault::strange("download too large"));
-            }
         }
         Ok(out)
     }
@@ -185,13 +189,16 @@ pub struct Release {
 
 /// Pick out the version and the signed installer from GitHub's "latest release" JSON.
 pub fn parse_release(json: &str) -> Option<Release> {
-    let version = json_field(json, "tag_name")?.trim_start_matches('v').to_string();
-    // it becomes part of a file name
-    if !version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')) {
+    let tag = json_field(json, "tag_name")?;
+    let version = tag.strip_prefix('v').unwrap_or(tag).to_string();
+    if version.split('.').count() != 3 || !version.split('.').all(|n| {
+        n.bytes().all(|c| c.is_ascii_digit()) && n.parse::<u16>().is_ok()
+    }) {
         return None;
     }
     let urls: Vec<&str> = json.match_indices("\"browser_download_url\":").filter_map(|(i, _)| json_field(&json[i..], "browser_download_url")).collect();
-    let installer = urls.iter().find(|u| u.contains("/Doga-Setup") && u.ends_with(".exe"))?.to_string();
+    let wanted = format!("https://github.com/{REPO}/releases/download/{tag}/Doga-Setup-{version}.exe");
+    let installer = urls.iter().find(|u| **u == wanted)?.to_string();
     let signature = urls.iter().find(|u| **u == format!("{installer}.sig"))?.to_string();
     Some(Release { version, installer, signature })
 }
@@ -440,6 +447,10 @@ mod tests {
         assert_eq!(r.version, "0.2.0");
         assert!(r.installer.ends_with("Doga-Setup-0.2.0.exe"));
         assert!(r.signature.ends_with("Doga-Setup-0.2.0.exe.sig"));
+        for text in [json.replace("invictus-1", "elsewhere"), json.replace("Doga-Setup-0.2.0", "Doga-Setup-0.2.1"),
+                     json.replace("0.2.0", "0.2.0.7"), json.replace("https:", "http:")] {
+            assert!(parse_release(&text).is_none());
+        }
         // no signature asset → no update offered
         let unsigned = r#"{"tag_name":"v0.2.0","assets":[{"browser_download_url":"https://x/Doga-Setup-0.2.0.exe"}]}"#;
         assert!(parse_release(unsigned).is_none());
