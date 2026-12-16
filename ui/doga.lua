@@ -2405,7 +2405,7 @@ local function section_rows(name)
     end
     rows[#rows + 1] = row('Back up Continue watching before Clear', 'Clear keeps a copy under Previous · Off clears it for good', onoff('cw_backup'))
     if not OPT.android then -- windows, always-on-top and screenshot keys are desktop things
-      rows[#rows + 1] = row('Window', 'Remembers the size and position, even when minimized or maximized. Fullscreen is always manual.', nil)
+      rows[#rows + 1] = row('Window', 'Remembers the size and position, and whether it was maximized. It never opens minimized. Fullscreen is always manual.', nil)
       rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
       rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
         function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)

@@ -220,10 +220,13 @@ fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
     } else {
         (l + (right - l - w) / 2, t + (bottom - t - h) / 2)
     };
+    // Dōga is only ever started by hand (the Start menu, the desktop, a video), never with Windows,
+    // so it never opens minimized: a window quit while minimized opens the way it was before,
+    // maximized (4) or not (2). Size and place are kept either way.
     Some((i, Placement {
         size: std::mem::size_of::<Placement>() as u32,
-        flags: if mode == 4 { 2 } else { 0 },
-        show: if mode == 4 { 2 } else { mode as u32 },
+        flags: 0,
+        show: if matches!(mode, 3 | 4) { 3 } else { 1 },
         min: [-1; 2], max: [-1; 2], rect: [x, y, x + w, y + h],
     }))
 }
@@ -248,7 +251,9 @@ fn safe_window_bounds() {
     ];
     let at = |s| resolve(s, &screens).unwrap();
     let (i, p) = at("Left -1500 40 -300 940 4");
-    assert_eq!((i, p.rect, p.show, p.flags), (0, [-1500, 40, -300, 940], 2, 2));
+    assert_eq!((i, p.rect, p.show, p.flags), (0, [-1500, 40, -300, 940], 3, 0), "minimized from maximized: maximized");
+    assert_eq!(at("Left -1500 40 -300 940 2").1.show, 1, "minimized: normal");
+    assert_eq!(at("Left -1500 40 -300 940 3").1.show, 3);
     assert_eq!(at("Gone -1500 40 -300 940 3").1.rect, [40, 0, 1240, 720]);
     assert_eq!(at("Left 40 50 720 580 2").0, 1);
     assert_eq!(at("Main 1279 719 1280 720 1").1.rect, [640, 360, 1280, 720]);

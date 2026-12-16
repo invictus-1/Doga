@@ -203,7 +203,7 @@ cargo run -- "D:\Anime\Show - 01.mkv"
 
 Every push and pull request is built and tested by GitHub Actions (`.github/workflows/ci.yml`: `cargo build`, then `cargo test`, on Windows).
 
-Settings, resume positions, recent files, the tracks picked per series (`series.json`), the Continue watching backups (`continue-backups.json`) and the list of problems (`Problems`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. On Windows, Dōga remembers the size and position of the window and whether you minimized or maximized it. If the screen or position is no longer available, it uses the main screen. Fullscreen is always manual.
+Settings, resume positions, recent files, the tracks picked per series (`series.json`), the Continue watching backups (`continue-backups.json`) and the list of problems (`Problems`) are stored in `%APPDATA%\Doga`, or in `data\` beside `doga.exe` when a `portable.txt` sits there. A `cache` folder beside them holds compiled shaders, which is why the second launch onward opens faster; deleting it is harmless. On Windows, Dōga remembers the size and position of the window and whether you maximized it. It never opens minimized: if you quit it while minimized, it opens normally next time, or maximized if it was maximized before. If the screen or position is no longer available, it uses the main screen. Fullscreen is always manual.
 
 ## Series detection
 
