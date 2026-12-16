@@ -343,15 +343,45 @@ impl Swap {
     }
 
     fn reserve(&mut self, p: &Path) -> std::io::Result<std::fs::File> {
-        // A previous recovery copy belongs to the previous run. Don't replace it.
-        match std::fs::symlink_metadata(Self::beside(p, ".old")) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-            Ok(_) => return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "A previous backup is still here")),
+        // In Dōga's own folder a doga.exe.new or .old can only be left from an earlier run whose
+        // cleanup failed (a virus scanner holding the file for a moment, say). A .new is never the
+        // only copy of anything. An .old is only a spare while its main file is here; without the
+        // main file it may be the only copy, so then stop and leave it.
+        Self::clear(&Self::beside(p, ".new"))?;
+        let old = Self::beside(p, ".old");
+        if std::fs::symlink_metadata(&old).is_ok() {
+            if !Self::real_file(p) {
+                let name = p.file_name().unwrap_or_default().to_string_lossy();
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{name} is missing and {name}.old is still here")));
+            }
+            Self::clear(&old)?;
         }
         let f = std::fs::File::create_new(Self::beside(p, ".new"))?;
         self.0.push(p.to_owned());
         Ok(f)
+    }
+
+    fn real_file(p: &Path) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file() && m.file_attributes() & 0x400 == 0)
+    }
+
+    /// Remove a leftover file, trying a few times while something else holds it. Only a real file:
+    /// a folder or a link in its place stops the setup.
+    fn clear(p: &Path) -> std::io::Result<()> {
+        let name = || p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        for i in 0..5u64 {
+            match std::fs::symlink_metadata(p) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(e) => return Err(e),
+                Ok(_) if !Self::real_file(p) => {
+                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is in the way", name())));
+                }
+                Ok(_) if std::fs::remove_file(p).is_ok() => return Ok(()),
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200 * (i + 1))),
+            }
+        }
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is left from before and couldn't be removed", name())))
     }
 
     /// Put every new file in place, or on any error put the old ones back.
@@ -369,7 +399,9 @@ impl Swap {
         });
         for (p, had) in moved.iter().rev() {
             if r.is_ok() {
-                let _ = std::fs::remove_file(old(p));
+                // a scanner may still be looking at the old file: try again a few times, and a
+                // copy that stays is cleared by the next update
+                let _ = Self::clear(&old(p));
             } else if *had {
                 let _ = std::fs::rename(old(p), p);
             } else {
@@ -392,16 +424,43 @@ impl Drop for Swap {
 }
 
 #[test]
-fn previous_files_are_not_reserved() {
+fn leftovers_of_an_earlier_run_are_cleared_unless_old_is_the_only_copy() {
+    use std::fs;
     let dir = std::env::temp_dir().join(format!("doga-reserve-{}", std::process::id()));
-    std::fs::create_dir(&dir).unwrap();
-    for suffix in [".old", ".new"] {
-        let path = dir.join(format!("sample{suffix}"));
-        std::fs::File::create_new(Swap::beside(&path, suffix)).unwrap();
-        let mut swap = Swap::default();
-        assert!(swap.reserve(&path).is_err());
-        assert!(swap.0.is_empty());
-    }
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).unwrap();
+    let (main, old, new) = (dir.join("doga.exe"), dir.join("doga.exe.old"), dir.join("doga.exe.new"));
+
+    // main file here: a leftover .old and .new both go, and the update goes on
+    fs::write(&main, "current").unwrap();
+    fs::write(&old, "older").unwrap();
+    fs::write(&new, "half").unwrap();
+    let mut swap = Swap::default();
+    std::io::Write::write_all(&mut swap.reserve(&main).unwrap(), b"next").unwrap();
+    assert!(!old.exists());
+    swap.finish().unwrap();
+    assert_eq!(fs::read_to_string(&main).unwrap(), "next");
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no .old or .new left");
+
+    // main file missing: the .old may be the only copy, so it stays and nothing is reserved
+    fs::remove_file(&main).unwrap();
+    fs::write(&old, "only copy").unwrap();
+    fs::write(&new, "half").unwrap();
+    let mut swap = Swap::default();
+    let e = swap.reserve(&main).unwrap_err();
+    assert!(e.to_string().contains("doga.exe is missing"), "{e}");
+    assert!(swap.0.is_empty());
+    assert_eq!(fs::read_to_string(&old).unwrap(), "only copy");
+    assert!(!new.exists(), "a .new is never the only copy");
+
+    // a folder in the place of a leftover is not removed
+    fs::write(&main, "current").unwrap();
+    fs::remove_file(&old).unwrap();
+    fs::create_dir(&new).unwrap();
+    let mut swap = Swap::default();
+    assert!(swap.reserve(&main).is_err());
+    assert!(new.is_dir());
+    fs::remove_dir_all(&dir).unwrap();
 }
 
 fn copy_with_progress(src: &Path, mut w: std::fs::File, mut tick: impl FnMut(u64)) -> std::io::Result<()> {
