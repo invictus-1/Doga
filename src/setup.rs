@@ -577,25 +577,36 @@ fn forget_problems(data: &Path, admin: bool) -> bool {
 
 /// Refuse to start if any interface file is outside the shipped list.
 fn known_ui(dir: &Path) -> bool {
+    stray_ui(dir).is_none()
+}
+
+/// The first thing in the ui folder that isn't one of Dōga's own files (a link, a folder of its own,
+/// a desktop.ini or Thumbs.db that Windows put there, a note), as a full path to show. None: all known.
+fn stray_ui(dir: &Path) -> Option<PathBuf> {
     use std::os::windows::fs::MetadataExt;
-    fn inspect(dir: &Path, rel: &str) -> std::io::Result<bool> {
-        let path = dir.join(rel);
-        let meta = std::fs::symlink_metadata(&path)?;
-        if meta.file_attributes() & 0x400 != 0 { return Ok(false); }
-        if meta.is_file() { return Ok(crate::pack::ASSETS.contains(&rel)); }
+    fn inspect(dir: &Path, rel: &str) -> Result<(), PathBuf> {
+        let path = dir.join(rel.replace('/', "\\"));
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| path.clone())?;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err(path);
+        }
+        if meta.is_file() {
+            return if crate::pack::ASSETS.contains(&rel) { Ok(()) } else { Err(path) };
+        }
         if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/licenses") {
-            return Ok(false);
+            return Err(path);
         }
-        for entry in std::fs::read_dir(path)? {
-            let name = entry?.file_name();
-            let Some(name) = name.to_str() else { return Ok(false) };
-            if !inspect(dir, &format!("{rel}/{name}"))? { return Ok(false); }
+        for entry in std::fs::read_dir(&path).map_err(|_| path.clone())? {
+            let name = entry.map_err(|_| path.clone())?.file_name();
+            let Some(name) = name.to_str() else { return Err(path.join(name)) };
+            inspect(dir, &format!("{rel}/{name}"))?;
         }
-        Ok(true)
+        Ok(())
     }
     match std::fs::symlink_metadata(dir.join("ui")) {
-        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
-        Ok(_) => inspect(dir, "ui").unwrap_or(false),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(dir.join("ui")),
+        Ok(_) => inspect(dir, "ui").err(),
     }
 }
 
@@ -609,6 +620,7 @@ fn foreign_ui_file_stops_removal() {
     assert!(known_ui(&dir));
     std::fs::File::create_new(dir.join("ui/my-notes.txt")).unwrap();
     assert!(!known_ui(&dir));
+    assert_eq!(stray_ui(&dir), Some(dir.join("ui").join("my-notes.txt")));
     std::fs::remove_dir_all(&dir).unwrap(); // the test leaves nothing in TEMP
 }
 
@@ -633,8 +645,8 @@ fn remove(dir: &Path) {
         sys::info("Dōga", &format!("The installation folder, {}, is a link to another place or can't be read, so nothing was removed.", dir.display()));
         return;
     }
-    if !known_ui(dir) {
-        sys::info("Dōga", "The ui folder contains something Dōga could not identify. Nothing was removed. Check the folder before trying again.");
+    if let Some(stray) = stray_ui(dir) {
+        sys::info("Dōga", &format!("{} isn't one of Dōga's own files, so nothing was removed. Move it out of Dōga's folder, then uninstall again.", stray.display()));
         return;
     }
     if !sys::ask("Uninstall Dōga", "Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept. The list of problems is deleted.") {
@@ -648,8 +660,8 @@ fn remove(dir: &Path) {
         }
     }
 
-    if !known_ui(dir) {
-        sys::info("Dōga", "The ui folder changed. Nothing was removed.");
+    if let Some(stray) = stray_ui(dir) {
+        sys::info("Dōga", &format!("{} appeared in Dōga's folder while it was closing, so nothing was removed. Move it out, then uninstall again.", stray.display()));
         return;
     }
     // Files first: only what the installer put there. The marker goes last, and only when the
