@@ -236,10 +236,11 @@ fn notify(m: &Mpv, args: &[&str]) {
 /// Background thread: check at most daily; remember the result so a known update shows at
 /// once on the next launch without asking the network again.
 pub fn spawn_daily_check(m: Arc<Mpv>, data: PathBuf) {
+    // the setups that brought this version (or an older one) are done with: don't leave them in TEMP
+    std::thread::spawn(|| sweep_staged(&std::env::temp_dir(), parse_version(VERSION).unwrap_or_default()));
     if PUBLIC_KEY.is_empty() {
         return;
     }
-    // An installer name under TEMP alone does not establish ownership.
     if crate::read_settings(&data).contains("\"updates\":false") {
         return;
     }
@@ -341,18 +342,114 @@ fn stage(parent: &Path, version: &str, data: &[u8]) -> std::io::Result<(PathBuf,
     Ok((exe, folder, held))
 }
 
+/// A version written as exactly three plain numbers ("0.15.0"), nothing else.
+fn strict_version(v: &str) -> Option<(u32, u32, u32)> {
+    let mut it = v.split('.').map(|n| (!n.is_empty() && n.len() <= 5 && n.bytes().all(|c| c.is_ascii_digit())).then(|| n.parse().ok()).flatten());
+    let v = (it.next()??, it.next()??, it.next()??);
+    it.next().is_none().then_some(v)
+}
+
+/// Remove Dōga's own staging folders from earlier updates, and only those: a real folder (not a
+/// link) named exactly `doga-update-<number>-<number>`, holding nothing but one real
+/// `Doga-Setup-x.y.z.exe` that isn't newer than this version. Anything else is left alone.
+fn sweep_staged(parent: &Path, current: (u32, u32, u32)) {
+    use std::os::windows::fs::MetadataExt;
+    const LINK: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
+    let numbers = |s: &str| !s.is_empty() && s.len() <= 40 && s.bytes().all(|c| c.is_ascii_digit());
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("doga-update-")) else { continue };
+        if !rest.split_once('-').is_some_and(|(a, b)| numbers(a) && numbers(b)) {
+            continue;
+        }
+        let dir = entry.path();
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && m.file_attributes() & LINK == 0) {
+            continue;
+        }
+        let Ok(inside) = std::fs::read_dir(&dir) else { continue };
+        let inside: Vec<_> = inside.take(2).collect();
+        let [Ok(setup)] = &inside[..] else { continue };
+        let setup_name = setup.file_name();
+        let version = setup_name.to_str().and_then(|n| n.strip_prefix("Doga-Setup-")?.strip_suffix(".exe")).and_then(strict_version);
+        if !version.is_some_and(|v| v <= current) {
+            continue;
+        }
+        let file = setup.path();
+        if !std::fs::symlink_metadata(&file).is_ok_and(|m| m.is_file() && m.file_attributes() & LINK == 0) {
+            continue;
+        }
+        // a setup that is still running keeps its file, and the folder stays until next time
+        if std::fs::remove_file(&file).is_ok() {
+            let _ = std::fs::remove_dir(&dir); // only if empty
+        }
+    }
+}
+
+#[test]
+fn only_old_staging_folders_of_doga_are_swept() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("doga-sweep-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
+    let put = |dir: &str, files: &[&str]| {
+        let d = root.join(dir);
+        fs::create_dir(&d).unwrap();
+        for f in files {
+            fs::write(d.join(f), b"sample").unwrap();
+        }
+    };
+    put("doga-update-12-345", &["Doga-Setup-0.15.0.exe"]); // this version: swept
+    put("doga-update-12-346", &["Doga-Setup-0.14.0.exe"]); // older: swept
+    put("doga-update-12-347", &["Doga-Setup-0.16.0.exe"]); // newer: kept
+    put("doga-update-12-348", &["Doga-Setup-0.15.0.exe", "note.txt"]); // something else in it: kept
+    put("doga-update-12-349", &["note.txt"]);
+    put("doga-update-12-x", &["Doga-Setup-0.14.0.exe"]); // not the exact name
+    put("doga-update-12-350-1", &["Doga-Setup-0.14.0.exe"]);
+    put("other-update-12-351", &["Doga-Setup-0.14.0.exe"]);
+    put("doga-update-12-352", &["Doga-Setup-0.14.0.1.exe"]); // not a version we write
+    put("doga-update-12-353", &["Doga-Setup-0.14.0.exe.txt"]);
+    put("target", &["Doga-Setup-0.14.0.exe"]);
+    // a link with the right name, pointing at a folder holding an old setup: neither is touched
+    let link = root.join("doga-update-12-354");
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(root.join("target"))
+        .stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    sweep_staged(&root, (0, 15, 0));
+    let left = |d: &str| root.join(d).exists();
+    assert!(!left("doga-update-12-345") && !left("doga-update-12-346"));
+    for d in ["doga-update-12-347", "doga-update-12-348", "doga-update-12-349", "doga-update-12-x", "doga-update-12-350-1",
+        "other-update-12-351", "doga-update-12-352", "doga-update-12-353"] {
+        assert!(left(d), "{d} was removed");
+    }
+    assert!(root.join("target").join("Doga-Setup-0.14.0.exe").exists());
+    if made {
+        assert!(link.exists());
+        fs::remove_dir(&link).unwrap(); // the junction only
+    }
+    assert_eq!(strict_version("0.15.0"), Some((0, 15, 0)));
+    for bad in ["0.15", "0.15.0.1", "0.15.x", "v0.15.0", "0..1", "+1.0.0", "1.0.0 "] {
+        assert_eq!(strict_version(bad), None, "{bad}");
+    }
+    fs::remove_dir_all(&root).unwrap();
+}
+
 #[test]
 fn staged_bytes_stay_locked_and_distinct() {
     use std::fs::{self, OpenOptions};
-    let root = std::env::temp_dir();
+    let root = std::env::temp_dir().join(format!("doga-stage-test-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir(&root).unwrap();
     let name = "99.0.0";
     assert!(stage(&root, "not-a-setup", b"sample").is_err());
-    let (one, _dir, _held) = stage(&root, name, b"sample one").unwrap();
-    let (two, _other_dir, _other) = stage(&root, name, b"sample two").unwrap();
-    assert_ne!(one, two);
-    assert_eq!(fs::read(&one).unwrap(), b"sample one");
-    assert_eq!(fs::read(&two).unwrap(), b"sample two");
-    assert_eq!(OpenOptions::new().write(true).open(&one).unwrap_err().raw_os_error(), Some(32));
+    {
+        let (one, _dir, _held) = stage(&root, name, b"sample one").unwrap();
+        let (two, _other_dir, _other) = stage(&root, name, b"sample two").unwrap();
+        assert_ne!(one, two);
+        assert_eq!(fs::read(&one).unwrap(), b"sample one");
+        assert_eq!(fs::read(&two).unwrap(), b"sample two");
+        assert_eq!(OpenOptions::new().write(true).open(&one).unwrap_err().raw_os_error(), Some(32));
+    }
+    fs::remove_dir_all(&root).unwrap(); // the test leaves nothing in TEMP
 }
 
 /// User clicked "Update": download, verify, hand over to the installer, quit.
