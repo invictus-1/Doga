@@ -614,7 +614,7 @@ fn foreign_ui_file_stops_removal() {
 
 fn remove(dir: &Path) {
     let data = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Doga"));
-    if !removal_root(&dir.join("ui")) || data.as_ref().is_none_or(|d| !removal_root(&d.join("Problems"))) {
+    if !roots_ok(dir, data.as_deref()) {
         sys::info("Dōga", "The program or data folder is linked or unreadable. Nothing was removed.");
         return;
     }
@@ -630,7 +630,7 @@ fn remove(dir: &Path) {
         return;
     }
     if !no_links(dir, &dir.join("doga.exe")) {
-        sys::info("Dōga", "Check the installation folder. Nothing was removed.");
+        sys::info("Dōga", &format!("The installation folder, {}, is a link to another place or can't be read, so nothing was removed.", dir.display()));
         return;
     }
     if !known_ui(dir) {
@@ -784,6 +784,44 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
+}
+
+/// Both uninstall modes stop before anything changes if the program folder, the data folder
+/// (%APPDATA%\Doga) or a folder above them is a link or can't be read. A linked Problems folder
+/// inside the data folder doesn't stop it: forget_problems leaves that one alone, and says so.
+fn roots_ok(dir: &Path, data: Option<&Path>) -> bool {
+    removal_root(&dir.join("ui")) && data.is_some_and(removal_root)
+}
+
+#[test]
+fn a_linked_problems_folder_does_not_stop_the_uninstall() {
+    use std::fs;
+    let root = std::env::temp_dir().join(format!("doga-roots-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let (app, data, elsewhere) = (root.join("Programs").join("Doga"), root.join("Roaming").join("Doga"), root.join("elsewhere"));
+    for d in [&app, &data, &elsewhere] {
+        fs::create_dir_all(d).unwrap();
+    }
+    let junction = |at: &Path, to: &Path| {
+        std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to)
+            .stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+    };
+    assert!(roots_ok(&app, Some(&data)));
+    assert!(!roots_ok(&app, None));
+    assert!(junction(&data.join("Problems"), &elsewhere));
+    assert!(roots_ok(&app, Some(&data)), "a linked Problems folder blocked the uninstall");
+    fs::write(elsewhere.join("problems.txt"), "kept").unwrap();
+    assert!(!forget_problems(&data, false));
+    assert_eq!(fs::read_to_string(elsewhere.join("problems.txt")).unwrap(), "kept", "the linked list was touched");
+    let linked_data = root.join("Roaming").join("Doga2");
+    assert!(junction(&linked_data, &elsewhere));
+    assert!(!roots_ok(&app, Some(&linked_data)), "a linked data folder must stop it");
+    assert!(junction(&app.join("ui"), &elsewhere));
+    assert!(!roots_ok(&app, Some(&data)), "a linked ui folder must stop it");
+    for link in [data.join("Problems"), linked_data, app.join("ui")] {
+        fs::remove_dir(link).unwrap(); // the junctions only
+    }
+    fs::remove_dir_all(&root).unwrap();
 }
 
 /// Check before closing the app, changing registration or removing any shortcuts.
