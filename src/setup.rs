@@ -609,6 +609,7 @@ fn foreign_ui_file_stops_removal() {
     assert!(known_ui(&dir));
     std::fs::File::create_new(dir.join("ui/my-notes.txt")).unwrap();
     assert!(!known_ui(&dir));
+    std::fs::remove_dir_all(&dir).unwrap(); // the test leaves nothing in TEMP
 }
 
 fn remove(dir: &Path) {

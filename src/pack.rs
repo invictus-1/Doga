@@ -83,6 +83,7 @@ fn tiny_payload_roundtrip() {
         File::create_new(&path).unwrap().write_all(&bytes).unwrap();
         assert_eq!(Payload::open(&path).is_some(), valid);
     }
+    std::fs::remove_dir_all(&dir).unwrap(); // the test leaves nothing in TEMP
 }
 
 pub struct Entry {
