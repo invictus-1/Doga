@@ -495,13 +495,12 @@ fn no_links(dir: &Path, file: &Path) -> bool {
 
 /// Removes the list of problems from Dōga's data folder: its own three files and the folder, never
 /// whatever else is there. Run as administrator it doesn't go through a link, which anyone could have
-/// put there to lead it to a folder that isn't theirs. Without those rights a link is one the person
-/// made, to keep the folder on another drive. Says whether the list is gone.
+/// put there to lead it to a folder that isn't theirs. The same rule applies without elevation.
 fn forget_problems(data: &Path, admin: bool) -> bool {
     const FILES: [&str; 3] = ["problems.txt", "problems.tmp", "open.txt"];
     let dir = data.join("Problems");
     let gone = || FILES.iter().all(|f| std::fs::symlink_metadata(dir.join(f)).is_err());
-    if admin && !no_links(data, &dir.join(FILES[0])) {
+    if !removal_root(&dir) || admin && !no_links(data, &dir.join(FILES[0])) {
         return gone();
     }
     // Another program may be reading one of them, so this is tried for a moment.
@@ -554,6 +553,11 @@ fn foreign_ui_file_stops_removal() {
 }
 
 fn remove(dir: &Path) {
+    let data = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Doga"));
+    if !removal_root(&dir.join("ui")) || data.as_ref().is_none_or(|d| !removal_root(&d.join("Problems"))) {
+        sys::info("Dōga", "The program or data folder is linked or unreadable. Nothing was removed.");
+        return;
+    }
     let admin = sys::is_admin();
     // Only ever remove a folder the installer made, and that Windows lists as Dōga's.
     let same = |a: &Path, b: &Path| {
@@ -565,9 +569,8 @@ fn remove(dir: &Path) {
         sys::info("Dōga", &format!("{} doesn't look like a Dōga installation, so nothing was removed.", dir.display()));
         return;
     }
-    // Before anything is gone: as administrator nothing behind a link is deleted.
-    if admin && !no_links(dir, &dir.join("doga.exe")) {
-        sys::info("Dōga", &format!("{} is only a link to another folder, and with administrator rights nothing behind a link is deleted, so nothing was removed. Start this without those rights, or put the folder itself back where the link is.", dir.display()));
+    if !no_links(dir, &dir.join("doga.exe")) {
+        sys::info("Dōga", "Check the installation folder. Nothing was removed.");
         return;
     }
     if !known_ui(dir) {
@@ -671,7 +674,7 @@ mod tests {
         fs::create_dir_all(&data).unwrap();
         link(&data.join("Problems"), &other);
         assert!(!forget_problems(&data, true) && there(&other) == 3);
-        assert!(forget_problems(&data, false) && there(&other) == 1);
+        assert!(!forget_problems(&data, false) && there(&other) == 3);
         fs::remove_dir_all(&data).unwrap();
 
         // The data folder is one.
@@ -679,7 +682,7 @@ mod tests {
         link(&data, &other);
         assert!(!forget_problems(&data, true) && there(&other.join("Problems")) == 3);
         assert!(!no_links(&data, &data.join("doga.exe")));
-        assert!(forget_problems(&data, false) && there(&other.join("Problems")) == 1);
+        assert!(!forget_problems(&data, false) && there(&other.join("Problems")) == 3);
         fs::remove_dir(&data).unwrap();
 
         // No links: the list and its folder go, what someone else put there stays.
@@ -720,5 +723,41 @@ mod tests {
         assert_eq!((read(&a).as_str(), read(&b).as_str()), ("new", "new"));
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Check before closing the app, changing registration or removing any shortcuts.
+/// A missing leaf is normal. An unreadable or redirected ancestor is not.
+fn removal_root(root: &std::path::Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    removal_chain(root, |p| match std::fs::symlink_metadata(p) {
+        Ok(m) => m.is_dir() && m.file_attributes() & 0x400 == 0,
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    })
+}
+fn removal_chain(root: &std::path::Path, check: impl FnMut(&std::path::Path) -> bool) -> bool {
+    use std::path::{Component, Prefix};
+    root.is_absolute() && matches!(root.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)))
+        && root.file_name().is_some()
+        && !root.to_string_lossy().split(['/', '\\']).skip(1).any(|s| s.contains(':') || s.ends_with([' ', '.']))
+        && root.ancestors().collect::<Vec<_>>().into_iter().rev().all(check)
+}
+
+#[test]
+fn both_modes_stop_before_a_linked_root() {
+    use std::path::Path;
+    let root = Path::new(r"Q:\Sample\Books\Local");
+    assert!(removal_chain(root, |_| true));
+    for denied in root.ancestors() {
+        let mut reached = false;
+        assert!(!removal_chain(root, |p| {
+            assert!(!reached);
+            reached = p == denied;
+            !reached
+        }));
+        assert!(reached);
+    }
+    for bad in [r"relative", r"Q:\Sample\..\Local", r"Q:\Sample. \Local", r"Q:\", r"\\server\share\App"] {
+        assert!(!removal_chain(Path::new(bad), |_| true));
     }
 }
