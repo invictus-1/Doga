@@ -251,10 +251,11 @@ fn run_player() {
                     let (m, id) = (mpv.clone(), args[1].clone());
                     std::thread::spawn(move || {
                         let owner = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
-                        let answer = if sys::ask_playlist(owner, web) { "yes" } else { "no" };
+                        let answer = if sys::ask_playlist(owner, web, &id) { "yes" } else { "no" };
                         let _ = m.command(&["script-message-to", "doga", "doga-network-answer", &id, answer]);
                     });
                 }
+                Some("doga-network-cancel") if args.len() == 2 => sys::cancel_playlist_question(&args[1]),
                 Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| mpv.command(&["set", "clipboard/text", report]).is_ok()),
                 Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),

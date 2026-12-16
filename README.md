@@ -156,7 +156,7 @@ On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, w
 
 ### Playlists and network access on Windows
 
-When you open a playlist (`.m3u`, `.m3u8`, `.pls`), Dōga asks before the first shared file. Windows can send sign-in information to a file server. On public Wi-Fi, leave that access off.
+When you open a playlist (`.m3u`, `.m3u8`, `.pls`), Dōga asks before the first shared file on another computer. Windows can send sign-in information to a file server. On public Wi-Fi, leave that access off. A folder, a zip or a playlist on your NAS plays the videos on that same NAS without asking, as before.
 
 Web streams are off by default in Settings › Playback. If you enable them, Dōga asks separately before the first web stream. Sites can see your IP address and may redirect the player to devices on your home network. Each answer applies to that kind of access until you reopen the playlist.
 

@@ -727,15 +727,47 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin() != 0 }
 }
 
+/// The playlist question that is open now: its id and the thread showing it.
+static PLAYLIST_QUESTION: std::sync::Mutex<Option<(String, u32)>> = std::sync::Mutex::new(None);
+
+#[link(name = "user32")]
+extern "system" {
+    fn EnumThreadWindows(thread: u32, cb: unsafe extern "system" fn(*mut c_void, isize) -> i32, data: isize) -> i32;
+    fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetCurrentThreadId() -> u32;
+}
+
+/// The player stopped waiting (it counted as No): answer No in the question too, so a late Yes
+/// can't look as if it did something.
+pub fn cancel_playlist_question(id: &str) {
+    unsafe extern "system" fn no(hwnd: *mut c_void, _: isize) -> i32 {
+        const WM_COMMAND: u32 = 0x111;
+        const IDNO: usize = 7;
+        PostMessageW(hwnd, WM_COMMAND, IDNO, 0);
+        1
+    }
+    let open = PLAYLIST_QUESTION.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, thread)) = open.as_ref().filter(|(open, _)| open == id) {
+        unsafe { EnumThreadWindows(*thread, no, 0) };
+    }
+}
+
 /// No is the default. The host never needs the address or title.
-pub fn ask_playlist(owner: isize, web: bool) -> bool {
+pub fn ask_playlist(owner: isize, web: bool, id: &str) -> bool {
     let t = wide(OsStr::new(if web {
         "Allow web streams in this playlist?\n\nSites can see your IP address. Redirects can also reach devices on your home network.\n\nChoose Yes only if you trust this playlist. This applies to all its web streams until you reopen it."
     } else {
         "Allow this playlist to open shared files?\n\nWindows may send sign-in information to another computer. On public Wi-Fi someone could impersonate a home server.\n\nChoose Yes only if you trust this playlist and network. This applies to all its shared files until you reopen it."
     }));
     let c = wide(OsStr::new("Dōga · Playlist network access"));
-    unsafe { MessageBoxW(owner as *mut c_void, t.as_ptr(), c.as_ptr(), 0x4 | 0x30 | 0x100) == 6 }
+    let set = |v| *PLAYLIST_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = v;
+    set(Some((id.to_string(), unsafe { GetCurrentThreadId() })));
+    let yes = unsafe { MessageBoxW(owner as *mut c_void, t.as_ptr(), c.as_ptr(), 0x4 | 0x30 | 0x100) == 6 };
+    set(None);
+    yes
 }
 
 /// Yes/No question box; true for Yes.

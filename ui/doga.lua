@@ -2835,13 +2835,27 @@ do
     st.blocked = why or 'Network access was not allowed for this playlist.'
     mp.set_property('stream-open-filename', 'not-allowed://')
   end
-  local function share(path)
+  -- where a path really is: a file in an archive is where the archive is, with %5C and the like spelled out
+  local function outer(path)
     for _ = 1, 8 do
       local inner = path:match('^archive://([^|]*)')
-      if not inner then return path:find('^[/\\][/\\]') ~= nil end
+      if not inner then return path end
       path = inner:gsub('%%(%x%x)', function(h) return string.char(tonumber(h, 16)) end)
     end
-    return true
+  end
+  local function server(path)
+    path = outer(path)
+    return path and (path:match('^[/\\][/\\]([^/\\]*)') or ''):lower()
+  end
+  local function share(path)
+    local host = server(path)
+    return host == nil or host ~= ''
+  end
+  -- A folder, archive or playlist opened on a server leads to files on that same server: Windows is
+  -- already connected there, so nothing new is reached and nothing is asked. Only another server asks.
+  function st.same_server(path, list)
+    local a, b = server(path), server(list)
+    return a ~= nil and a ~= '' and a == b and a:find('^%w') ~= nil
   end
   local function play(q)
     if not q.choice[q.kind] then return refuse() end
@@ -2874,7 +2888,7 @@ do
       end
     elseif st.leads_away(path, list) then
       return refuse('It leads to another computer or website. Dōga only plays files.')
-    elseif not share(path) then
+    elseif not share(path) or (not web and st.same_server(path, list)) then
       return st.open_local(path, list)
     end
     if OPT.android or not choice or pending then return refuse() end
@@ -2885,7 +2899,10 @@ do
     q.id = tostring(serial)
     hook:defer()
     pending = q
-    q.timer = mp.add_timeout(120, function() st.network_answer(q.id, 'no') end)
+    q.timer = mp.add_timeout(120, function()
+      st.network_answer(q.id, 'no')
+      mp.commandv('script-message-to', 'main', 'doga-network-cancel', q.id) -- and close the question
+    end)
     local ok, sent = pcall(mp.commandv, 'script-message-to', 'main', 'doga-network-ask', q.id, q.kind)
     if not ok or not sent then st.network_answer(q.id, 'no') end
   end)
