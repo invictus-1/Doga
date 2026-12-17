@@ -14,7 +14,7 @@ pub const APP: &str = "Dōga";
 /// The app's own source files (Windows' and the phone's), the only names an entry may give as its
 /// place. A test compares them with the folders in `SOURCES`.
 pub const FILES: &[&str] = &[
-    "folder.rs", "host.rs", "ipc.rs", "jni.rs", "lib.rs", "library.rs", "main.rs", "mpv.rs", "pack.rs", "posters.rs", "preview.rs",
+    "explorer.rs", "folder.rs", "host.rs", "ipc.rs", "jni.rs", "lib.rs", "library.rs", "main.rs", "mpv.rs", "pack.rs", "posters.rs", "preview.rs",
     "problem_list.rs", "problems.rs", "problems_test.rs", "setup.rs", "splash.rs", "sys.rs", "thumbs.rs", "title_bar.rs", "trouble.rs",
     "update.rs", "win.rs",
 ];

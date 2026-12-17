@@ -22,6 +22,8 @@ const FOOTER: u64 = 8 + 4 + 8 + 8;
 /// Add new interface assets here when adding them to the project.
 pub const ASSETS: &[&str] = &[
     "libmpv-2.dll",
+    "doga-thumbs.dll",
+    "doga-thumbs.exe",
     "ui/doga.lua",
     "ui/input.conf",
     "ui/installer.lua",
@@ -33,6 +35,7 @@ pub const ASSETS: &[&str] = &[
     "ui/fonts/JetBrainsMono-Regular.ttf",
     "ui/fonts/JetBrainsMono-SemiBold.ttf",
     "ui/fonts/NotoSans-SemiBold.ttf",
+    "ui/licenses/LGPL-FFmpeg.txt",
     "ui/licenses/OFL-ChakraPetch.txt",
     "ui/licenses/OFL-JetBrainsMono.txt",
     "ui/licenses/OFL-NotoSans.txt",
@@ -51,7 +54,7 @@ fn exact_asset_list() {
     let mut files = Vec::new();
     walk(Path::new("ui"), Path::new(""), &mut files);
     let mut names: Vec<_> = files.iter().map(|(s, _)| s.as_str()).collect();
-    names.extend(["libmpv-2.dll", "ui/licenses/LICENSE.txt", "ui/licenses/ADDITIONAL-TERMS.md", "ui/licenses/THIRD_PARTY.md"]);
+    names.extend(["libmpv-2.dll", "doga-thumbs.dll", "doga-thumbs.exe", "ui/licenses/LICENSE.txt", "ui/licenses/ADDITIONAL-TERMS.md", "ui/licenses/THIRD_PARTY.md"]);
     assert!(known_assets(names.iter().copied()));
     for extra in ["ui/note.txt", "ui/doga.lua", "ui/../other", "ui/name:stream"] {
         assert!(!known_assets(names.iter().copied().chain([extra])));
@@ -206,7 +209,7 @@ fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, PathBuf)>) {
     }
 }
 
-/// `doga.exe --pack <out.exe>`: this exe + libmpv + ui/ → a single installer.
+/// `doga.exe --pack <out.exe>`: this exe + libmpv + doga-thumbs + ui/ → a single installer.
 pub fn build(out: &Path, root: &Path) -> Result<(), String> {
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     // never nest payloads: if this exe is itself an installer, take only its exe part
@@ -215,6 +218,7 @@ pub fn build(out: &Path, root: &Path) -> Result<(), String> {
         None => std::fs::read(&me).map_err(|e| e.to_string())?,
     };
     let mut files: Vec<(String, PathBuf)> = vec![("libmpv-2.dll".into(), root.join("vendor/mpv/libmpv-2.dll"))];
+    files.extend(crate::explorer::FILES.map(|f| (f.to_string(), root.join("target/thumbs").join(f))));
     walk(&root.join("ui"), root, &mut files);
     for (name, src) in [("LICENSE.txt", "LICENSE"), ("ADDITIONAL-TERMS.md", "ADDITIONAL-TERMS.md"), ("THIRD_PARTY.md", "THIRD_PARTY.md")] {
         files.push((format!("ui/licenses/{name}"), root.join(src)));

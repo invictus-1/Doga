@@ -19,6 +19,7 @@ local OPT = {
   open = mp.get_opt('setup-open') ~= 'no', -- after an update: open Dōga, or just close (Seikatsu's updates)
   desktop = mp.get_opt('setup-desktop') ~= 'no',
   assoc = mp.get_opt('setup-assoc') ~= 'no',
+  thumbs = mp.get_opt('setup-thumbs') ~= 'no',
 }
 package.path = OPT.uidir .. '/?.lua;' .. package.path
 local K = require 'kit'
@@ -46,7 +47,7 @@ mp.commandv('script-message-to', 'main', 'setup-title-bar', TH.c.surface0)
 local st = {
   w = 0, h = 0, s = 1, mx = -1, my = -1,
   screen = 'welcome', screen_t0 = 0, t0 = mp.get_time(),
-  dir = OPT.dir, desktop = OPT.desktop, assoc = OPT.assoc,
+  dir = OPT.dir, desktop = OPT.desktop, assoc = OPT.assoc, thumbs = OPT.thumbs,
   target = 0, shown = 0, label = '', err = nil,
   press = nil,
 }
@@ -136,9 +137,10 @@ local function render()
     ctx:txt(x0 + fw - 16 * s, fy + fh / 2, 'Change', { size = 13, weight = 600, an = 6, color = hovering('browse') and T.accentBright or T.accent, alpha = a })
     ctx:zone('browse', x0, fy, fw, fh)
 
-    local oy = fy + fh + 30 * s
+    local oy = fy + fh + 24 * s
     checkbox(ctx, 'opt-desktop', x0 + 10 * s, oy, st.desktop, 'Desktop shortcut', nil, a)
-    checkbox(ctx, 'opt-assoc', x0 + 10 * s, oy + 44 * s, st.assoc, 'Open video files with Dōga', 'you confirm it in Default apps', a)
+    checkbox(ctx, 'opt-assoc', x0 + 10 * s, oy + 39 * s, st.assoc, 'Open video files with Dōga', 'you confirm it in Default apps', a)
+    checkbox(ctx, 'opt-thumbs', x0 + 10 * s, oy + 78 * s, st.thumbs, 'Pictures of videos in Explorer', 'for kinds Windows shows none for, like .flv', a)
 
     ctx:txt(x0, by + bh / 2, 'Just for you · no admin rights · Start menu shortcut included', { size = 12, color = T.faint, alpha = a })
     button(ctx, 'install', bx, by, bwid, bh, OPT.existing and 'Update' or 'Install', true, a)
@@ -230,13 +232,14 @@ end)
 start_install = function()
   st.target, st.shown, st.label, st.done_at, st.final = 0, 0, 'Preparing', nil, nil
   go('installing')
-  mp.commandv('script-message-to', 'main', 'setup-install', st.dir, st.desktop and '1' or '0', st.assoc and '1' or '0')
+  mp.commandv('script-message-to', 'main', 'setup-install', st.dir, st.desktop and '1' or '0', st.assoc and '1' or '0', st.thumbs and '1' or '0')
 end
 
 local ACT = {
   browse = function() mp.commandv('script-message-to', 'main', 'setup-browse') end,
   ['opt-desktop'] = function() st.desktop = not st.desktop end,
   ['opt-assoc'] = function() st.assoc = not st.assoc end,
+  ['opt-thumbs'] = function() st.thumbs = not st.thumbs end,
   install = start_install,
   retry = start_install,
   cancel = function() mp.commandv('quit') end,

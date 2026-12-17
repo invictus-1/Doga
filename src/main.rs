@@ -6,6 +6,7 @@
 // folder/series detection and the Open dialog. The on-screen chrome lives in ui/doga.lua.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod explorer;
 mod host;
 mod ipc;
 mod library;
@@ -204,7 +205,7 @@ fn run_player() {
         }
     };
     step("engine library loaded");
-    configure(&mpv, &ui, &data, portable, settings_page);
+    configure(&mpv, &ui, &data, portable, settings_page, explorer::state(&exe_dir, portable));
     step("options set");
     mpv.tell_errors();
     if let Err(e) = mpv.initialize() {
@@ -257,6 +258,17 @@ fn run_player() {
                 }
                 Some("doga-network-cancel") if args.len() == 2 => sys::cancel_playlist_question(&args[1]),
                 Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| mpv.command(&["set", "clipboard/text", report]).is_ok()),
+                Some("doga-explorer") if args.len() == 2 && matches!(args[1].as_str(), "on" | "off") => {
+                    let (m, dir, want) = (mpv.clone(), exe_dir.clone(), args[1] == "on");
+                    std::thread::spawn(move || {
+                        if !want {
+                            explorer::switch_off();
+                        } else if explorer::state(&dir, portable) != "none" {
+                            explorer::switch_on(&dir);
+                        }
+                        let _ = m.command(&["script-message-to", "doga", "doga-explorer", explorer::state(&dir, portable)]);
+                    });
+                }
                 Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),
                 Some("doga-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
@@ -426,7 +438,7 @@ fn saved_placement(settings: &str) -> String {
     json_str_field(settings, "placement").unwrap_or_default().replace("\\\\", "\\")
 }
 
-fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: bool) {
+fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: bool, explorer: &str) {
     let p = |x: &Path| x.to_string_lossy().replace('\\', "/");
     // which of the bundled fonts are there (one look at the folder)
     let fonts: Vec<String> = std::fs::read_dir(ui.join("fonts"))
@@ -581,13 +593,14 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt(
         "script-opts",
         &format!(
-            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={},doga-ended={}",
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={},doga-explorer={},doga-ended={}",
             opt_quote(&p(data)),
             opt_quote(&p(ui)),
             if has_file { "yes" } else { "no" },
             update::VERSION,
             if portable { "yes" } else { "no" },
             if settings_page { "yes" } else { "no" },
+            explorer,
             if trouble::ended_badly() { "yes" } else { "no" }
         ),
     );

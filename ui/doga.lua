@@ -17,6 +17,7 @@ local OPT = {
   version = mp.get_opt('doga-version') or '',
   settings = mp.get_opt('doga-settings') == 'yes', -- started with --settings: open that page
   portable = mp.get_opt('doga-portable') == 'yes', -- running from an unzipped folder (no installer)
+  explorer = mp.get_opt('doga-explorer') or 'none', -- pictures of videos in Explorer: on, off, or none to switch
   ended = mp.get_opt('doga-ended') == 'yes', -- the last run ended without closing
   android = mp.get_opt('doga-platform') == 'android',
   scale = tonumber(mp.get_opt('doga-scale') or ''), -- Android: the screen's density (mpv can't see it there)
@@ -2409,6 +2410,10 @@ local function section_rows(name)
       rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
       rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
         function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)
+      if OPT.explorer ~= 'none' then
+        rows[#rows + 1] = row('Pictures of videos in Explorer', 'For the kinds Windows shows none for: .flv, .f4v, .rmvb, .mxf and .divx',
+          function(rx, y, clip) seg(clip, 'explorer', rx, y, ONOFF, OPT.explorer == 'on') end, 64, 100)
+      end
     end
   elseif name == 'Playback' then
     rows[#rows + 1] = row('Seek step', 'How far ← and → jump', function(rx, y, clip)
@@ -2610,6 +2615,7 @@ local SET_ACT = {
   ['set-seg'] = function(z)
     local id, v = z.data.id, z.data.value
     if id == 'problems' then st.ask_problems(v and 'on' or 'off'); return end
+    if id == 'explorer' then mp.commandv('script-message-to', 'main', 'doga-explorer', v and 'on' or 'off'); return end
     cfg[id] = v
     if id == 'updates' then st.update_status = v and 'Checks GitHub daily' or 'Off · check by hand' end
     apply_cfg(); save_settings()
@@ -4490,6 +4496,12 @@ end)
 mp.register_script_message('doga-copied', function(state, w, h)
   if state == 'ok' then osd('open', 'Frame copied', w .. ' × ' .. h, 'paste it anywhere')
   else osd('open', 'Frame', 'couldn\'t be copied', nil, { off = true }) end
+end)
+-- The host switched the pictures in Explorer on or off: what is true now.
+mp.register_script_message('doga-explorer', function(v)
+  if v == OPT.explorer then osd('info', 'Pictures in Explorer', 'couldn\'t be switched', nil, { off = true }) end
+  OPT.explorer = v
+  render()
 end)
 mp.add_key_binding(nil, 'toggle-ontop', function() set_ontop(not cfg.ontop) end)
 mp.add_key_binding(nil, 'seek-back', function() mp.commandv('no-osd', 'seek', -cfg.seek_step) end, { repeatable = true })

@@ -6,8 +6,9 @@
 //! The installer is doga.exe with a payload appended (see pack.rs). It unpacks the engine
 //! and UI to a temp folder, opens a window drawn by the same engine as the player
 //! (ui/installer.lua), and installs per-user — no admin rights, no UAC prompt:
-//!   %LOCALAPPDATA%\Programs\Doga\  doga.exe · libmpv-2.dll · ui\
+//!   %LOCALAPPDATA%\Programs\Doga\  doga.exe · libmpv-2.dll · doga-thumbs.dll and .exe · ui\
 //!   Start menu shortcut, optional desktop shortcut, optional "Open with" registration,
+//!   optional pictures of videos in Explorer (explorer.rs),
 //!   and an entry in Settings › Apps (uninstall).
 //! Set DOGA_SETUP_DRYRUN=1 to install into a folder without touching shortcuts or the registry.
 
@@ -17,7 +18,7 @@ use std::sync::Arc;
 use crate::mpv::{Ev, Mpv};
 use crate::pack::Payload;
 use crate::trouble::quietly;
-use crate::{series, sys, title_bar, win};
+use crate::{explorer, series, sys, title_bar, win};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Doga";
 const PROGID: &str = "Doga.Video";
@@ -137,11 +138,14 @@ pub fn run_installer(pl: Payload) {
     let auto = std::env::args_os().any(|a| a == "--update") && existing && newer;
     let had_desktop = sys::reg_get_str(UNINSTALL_KEY, "DesktopShortcut").map(|v| v == "1");
     let had_assoc = sys::reg_key_exists(&format!(r"Software\Classes\{PROGID}"));
+    // Ticked on a first install, and when updating by hand from a Dōga that didn't have it yet. An
+    // update that runs by itself never switches on anything new.
+    let thumbs = explorer::on() || !auto && !(existing && dir.join(explorer::FILES[0]).is_file());
     let yn = |b: bool| if b { "yes" } else { "no" };
     mpv.opt(
         "script-opts",
         &format!(
-            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={},setup-open={}",
+            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={},setup-thumbs={},setup-open={}",
             crate::opt_quote(&fwd(&ui)),
             crate::opt_quote(&fwd(&dir)),
             yn(existing),
@@ -149,6 +153,7 @@ pub fn run_installer(pl: Payload) {
             yn(auto),
             yn(had_desktop.unwrap_or(true)),
             yn(if existing { had_assoc } else { true }),
+            yn(thumbs),
             // Seikatsu updates apps that weren't open, and they should stay that way
             yn(!std::env::args_os().any(|a| a == "--no-open"))
         ),
@@ -189,13 +194,13 @@ pub fn run_installer(pl: Payload) {
                     }
                 }
                 // (one install at a time: a second click while one runs is ignored)
-                Some("setup-install") if args.len() >= 4 && installing.as_ref().map_or(true, |h| h.is_finished()) => {
+                Some("setup-install") if args.len() >= 5 && installing.as_ref().map_or(true, |h| h.is_finished()) => {
                     let (m, p, t) = (mpv.clone(), pl.clone(), tmp.clone());
                     let dir = PathBuf::from(args[1].replace('/', "\\"));
-                    let (desktop, assoc) = (args[2] == "1", args[3] == "1");
+                    let want = Want { desktop: args[2] == "1", assoc: args[3] == "1", thumbs: args[4] == "1" };
                     installing = Some(std::thread::spawn(move || {
                         sys::com_init();
-                        let r = install(&m, &p, &t, &dir, desktop, assoc);
+                        let r = install(&m, &p, &t, &dir, want);
                         let (state, msg) = match r {
                             Ok(()) => ("ok", String::new()),
                             Err(e) => ("error", e),
@@ -249,7 +254,15 @@ fn progress(m: &Mpv, frac: f64, label: &str) {
     let _ = m.command(&["script-message-to", "installer", "setup-progress", &format!("{frac:.4}"), label]);
 }
 
-fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, assoc: bool) -> Result<(), String> {
+/// What was ticked.
+struct Want {
+    desktop: bool,
+    assoc: bool,
+    thumbs: bool,
+}
+
+fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Result<(), String> {
+    let Want { desktop, assoc, thumbs } = want;
     let dry = dry_run();
     let exe = pl.exe_bytes().ok_or("could not read the installer")?;
     let files: Vec<(String, u64)> = pl.entries.iter().map(|e| (e.path.clone(), e.raw)).collect();
@@ -292,7 +305,7 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
     swap.reserve(&dir.join(MARKER)).and_then(|mut f| f.write_all(VERSION.as_bytes())).map_err(|e| e.to_string())?;
     swap.finish().map_err(|e| format!("Could not replace the old files, so they were left as they are: {e}"))?;
 
-    let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), Some("Registering the uninstaller")]
+    let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), Some(if thumbs { "Adding pictures to Explorer" } else { "Tidying up" }), Some("Registering the uninstaller")]
         .into_iter()
         .flatten()
         .collect();
@@ -313,6 +326,14 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, desktop: bool, as
                 }
             }
             "Registering video file types" => register_types(&target_exe),
+            "Adding pictures to Explorer" => {
+                explorer::switch_on(dir);
+            }
+            "Tidying up" => {
+                if explorer::on() {
+                    explorer::switch_off();
+                }
+            }
             _ => register_uninstall(dir, &target_exe, total, desktop),
         }
     }
@@ -378,6 +399,7 @@ impl Swap {
                     return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is in the way", name())));
                 }
                 Ok(_) if std::fs::remove_file(p).is_ok() => return Ok(()),
+                Ok(_) if explorer::is_ours(p) && explorer::clear_away(p) => return Ok(()),
                 Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200 * (i + 1))),
             }
         }
@@ -666,9 +688,10 @@ fn remove(dir: &Path) {
     }
     // Files first: only what the installer put there. The marker goes last, and only when the
     // rest is gone, so a run that was blocked can simply be started again.
+    explorer::switch_off(); // before its files go
     let mut ok = true;
     for _ in 0..20 {
-        ok = true;
+        ok = explorer::FILES.iter().all(|f| explorer::clear_away(&dir.join(f)));
         for f in ["doga.exe", "libmpv-2.dll"] {
             let p = dir.join(f);
             if p.exists() && std::fs::remove_file(&p).is_err() {

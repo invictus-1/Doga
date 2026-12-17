@@ -1,10 +1,12 @@
 # Builds dist\Doga-Setup-<version>.exe (+ .sig when the release key is present):
-# release doga.exe + libmpv + ui/, as one self-extracting installer.
-# Also builds dist\Doga-<version>-portable.zip: the same files in a folder that runs as is.
+# release doga.exe + libmpv + doga-thumbs (tools\thumbs.ps1) + ui/, as one self-extracting installer.
+# Also builds dist\Doga-<version>-portable.zip: the same files in a folder that runs as is
+# (without doga-thumbs: a portable folder registers nothing in Windows).
 param([string]$Root = (Split-Path $PSScriptRoot -Parent))
 $ErrorActionPreference = 'Stop'
 Push-Location $Root
 try {
+  & "$PSScriptRoot\thumbs.ps1" -Root $Root
   # Keep build-machine paths (and so the Windows user name) out of the binary.
   # Computed here at build time, so nothing personal is written into this script.
   # crt-static builds in the C runtime, which a fresh Windows does not have.

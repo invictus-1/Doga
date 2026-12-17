@@ -18,3 +18,4 @@
 *.jks
 *.keystore
 *.pass
+/thumbs/target

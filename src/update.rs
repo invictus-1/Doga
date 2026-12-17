@@ -351,7 +351,9 @@ fn strict_version(v: &str) -> Option<(u32, u32, u32)> {
 
 /// Remove Dōga's own staging folders from earlier updates, and only those: a real folder (not a
 /// link) named exactly `doga-update-<number>-<number>`, holding nothing but one real
-/// `Doga-Setup-x.y.z.exe` that isn't newer than this version. Anything else is left alone.
+/// `Doga-Setup-x.y.z.exe` that isn't newer than this version. And the files an update had to move out of the way because Windows
+/// was using them (`explorer::clear_away`): real files named `doga-uninstalled-<number>.tmp`.
+/// Anything else is left alone.
 fn sweep_staged(parent: &Path, current: (u32, u32, u32)) {
     use std::os::windows::fs::MetadataExt;
     const LINK: u32 = 0x400; // FILE_ATTRIBUTE_REPARSE_POINT
@@ -359,6 +361,12 @@ fn sweep_staged(parent: &Path, current: (u32, u32, u32)) {
     let Ok(entries) = std::fs::read_dir(parent) else { return };
     for entry in entries.flatten() {
         let name = entry.file_name();
+        if name.to_str().and_then(|n| n.strip_prefix("doga-uninstalled-")?.strip_suffix(".tmp")).is_some_and(numbers) {
+            if std::fs::symlink_metadata(entry.path()).is_ok_and(|m| m.is_file() && m.file_attributes() & LINK == 0) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            continue;
+        }
         let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("doga-update-")) else { continue };
         if !rest.split_once('-').is_some_and(|(a, b)| numbers(a) && numbers(b)) {
             continue;
@@ -414,8 +422,14 @@ fn only_old_staging_folders_of_doga_are_swept() {
     let link = root.join("doga-update-12-354");
     let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(root.join("target"))
         .stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+    for f in ["doga-uninstalled-123.tmp", "doga-uninstalled-12x.tmp", "other-uninstalled-123.tmp"] {
+        fs::write(root.join(f), b"sample").unwrap();
+    }
+    fs::create_dir(root.join("doga-uninstalled-124.tmp")).unwrap();
     sweep_staged(&root, (0, 15, 0));
     let left = |d: &str| root.join(d).exists();
+    assert!(!left("doga-uninstalled-123.tmp"));
+    assert!(left("doga-uninstalled-12x.tmp") && left("other-uninstalled-123.tmp") && left("doga-uninstalled-124.tmp"));
     assert!(!left("doga-update-12-345") && !left("doga-update-12-346"));
     for d in ["doga-update-12-347", "doga-update-12-348", "doga-update-12-349", "doga-update-12-x", "doga-update-12-350-1",
         "other-update-12-351", "doga-update-12-352", "doga-update-12-353"] {

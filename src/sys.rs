@@ -460,11 +460,20 @@ pub fn reg_none(sub: &str, name: &str) -> bool {
 }
 
 pub fn reg_get_str(sub: &str, name: &str) -> Option<String> {
+    get_str(HKCU, sub, name)
+}
+
+/// The default value of a key programs installed for everyone use (HKEY_LOCAL_MACHINE).
+pub fn reg_get_machine(sub: &str) -> Option<String> {
+    get_str(0x8000_0002u32 as i32 as isize, sub, "")
+}
+
+fn get_str(root: Hkey, sub: &str, name: &str) -> Option<String> {
     const RRF_RT_REG_SZ: u32 = 0x2;
     let (s, n) = (wide(OsStr::new(sub)), wide(OsStr::new(name)));
     let mut buf = vec![0u16; 2048];
     let mut len = (buf.len() * 2) as u32;
-    let rc = unsafe { RegGetValueW(HKCU, s.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) };
+    let rc = unsafe { RegGetValueW(root, s.as_ptr(), n.as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), buf.as_mut_ptr() as *mut c_void, &mut len) };
     if rc != 0 {
         return None;
     }
@@ -498,6 +507,33 @@ pub fn reg_key_exists(sub: &str) -> bool {
 pub fn reg_delete_value(sub: &str, name: &str) {
     let (s, n) = (wide(OsStr::new(sub)), wide(OsStr::new(name)));
     unsafe { RegDeleteKeyValueW(HKCU, s.as_ptr(), n.as_ptr()) };
+}
+
+/// Remove the key's default value.
+pub fn reg_delete_default(sub: &str) {
+    let s = wide(OsStr::new(sub));
+    unsafe { RegDeleteKeyValueW(HKCU, s.as_ptr(), std::ptr::null()) };
+}
+
+/// Remove HKCU\<sub> if it has neither values nor keys in it. False if it stays.
+pub fn reg_drop_empty(sub: &str) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(k: Hkey, sub: *const u16, o: u32, sam: u32, out: *mut Hkey) -> i32;
+        fn RegQueryInfoKeyW(k: Hkey, class: *mut u16, nc: *mut u32, r: *const u32, keys: *mut u32, maxk: *mut u32, maxc: *mut u32, values: *mut u32, maxn: *mut u32, maxv: *mut u32, sd: *mut u32, time: *mut c_void) -> i32;
+        fn RegDeleteKeyW(k: Hkey, sub: *const u16) -> i32;
+    }
+    let s = wide(OsStr::new(sub));
+    let none = std::ptr::null_mut();
+    let (mut k, mut keys, mut values) = (0, 1u32, 1u32);
+    unsafe {
+        if RegOpenKeyExW(HKCU, s.as_ptr(), 0, 0x20019, &mut k) != 0 {
+            return false;
+        }
+        let r = RegQueryInfoKeyW(k, std::ptr::null_mut(), none, none, &mut keys, none, none, &mut values, none, none, none, std::ptr::null_mut());
+        RegCloseKey(k);
+        r == 0 && keys == 0 && values == 0 && RegDeleteKeyW(HKCU, s.as_ptr()) == 0
+    }
 }
 
 pub fn assoc_changed() {

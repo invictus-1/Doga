@@ -1,0 +1,25 @@
+#include <winver.h>
+#include "version.h" // made by tools/thumbs.ps1
+#pragma code_page(65001)
+1 VERSIONINFO
+FILEVERSION DOGA_NUMBERS
+PRODUCTVERSION DOGA_NUMBERS
+FILEFLAGSMASK 0x3F
+FILEOS 0x40004
+FILETYPE 1
+{
+  BLOCK "StringFileInfo" {
+    BLOCK "040904B0" {
+      VALUE "CompanyName", "invictus-1"
+      VALUE "FileDescription", "Dōga, takes a picture out of a video"
+      VALUE "FileVersion", DOGA_VERSION
+      VALUE "InternalName", "doga-thumbs"
+      VALUE "LegalCopyright", "© 2026 invictus-1. Free software, GPLv3. Uses FFmpeg (LGPL)"
+      VALUE "OriginalFilename", "doga-thumbs.exe"
+      VALUE "ProductName", "Dōga"
+      VALUE "ProductVersion", DOGA_VERSION
+    }
+  }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 0x4B0 }
+}
+1 24 "decoder.manifest"

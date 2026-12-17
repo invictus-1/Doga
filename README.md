@@ -103,6 +103,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 - **Resume:** files pick up where you stopped, with a short "Resumed at 12:34 · Start over" chip, also after switching to another video or a crash. One you finished starts from the beginning. Home goes back to the start.
 - **Continue:** the start screen's first row is the file you stopped in, or, when you finished it, the next episode you haven't watched. One click and you're back in.
 - **A clean start screen when you want one:** "Clear" beside the list empties Continue and Recent, and Settings › General › Recent files turns the list off for good (it is on by default). Clear only shows while there is something to clear. Watched marks and resume positions are kept either way.
+- **Pictures in Explorer (Windows):** folders show a picture from inside the video for the kinds Windows itself shows none for: `.flv`, `.f4v`, `.rmvb`, `.mxf` and `.divx`. All the others stay as Windows does them. Setup offers it, and Settings › General switches it on and off. [How it works, and how it's kept safe](#pictures-in-explorer).
 - **Same tracks for a whole series:** pick the dub, or the "Signs & Songs" subtitles, or subtitles off, in one episode and the rest of the series opens the same way. The pick is matched by language and track name, so it still lands on the right track when an episode orders its tracks differently. It only ever applies to that series. Settings › Playback turns it off.
 - **Watched marks:** the playlist shows a tick on episodes you finished and a thin line for how far you got in the ones you started.
 - **The playlist follows along:** the panel opens with the playing episode in the middle and scrolls to keep it in view as the series goes on. Scrolling by hand is left alone until the next episode starts.
@@ -123,6 +124,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Doga/releases/latest). It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. You can add:
 - a Start menu shortcut (always) and a desktop shortcut,
 - "Open with" registration for video files (Windows then asks you to confirm Dōga in Default apps),
+- pictures of videos in Explorer, for the kinds Windows shows none for,
 - an entry in Settings › Apps. Uninstalling there removes what setup created and the list of problems, and keeps your settings in `%APPDATA%\Doga`.
 
 The installer is not code-signed, so Windows SmartScreen may warn the first time: choose "More info", then "Run anyway".
@@ -136,6 +138,7 @@ Each release also has `Doga-<version>.apk`. Open it on the phone (your browser o
 Build the installer yourself:
 
 ```bash
+powershell -File tools/thumbs-engine.ps1 -Source <FFmpeg 9.1's source>   # once: the engine for the pictures in Explorer
 powershell -File tools/build-installer.ps1
 ```
 
@@ -153,6 +156,20 @@ When something goes wrong, Dōga writes down what, in which part of Dōga, and w
 - A Dōga that runs as administrator keeps no list.
 
 On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file when it starts. If that fails, Settings › Problems says so, and it tries again at every start.
+
+### Pictures in Explorer
+
+A video from the internet can be made to attack whatever opens it, and Explorer opens files just by showing a folder. So the work is split in two:
+
+- `doga-thumbs.dll` (`thumbs/src`, Rust) is what Windows asks for a picture. Windows runs it in a process of its own, not inside Explorer. It never looks into the video; it only hands pieces of it on and checks the answer.
+- `doga-thumbs.exe` (`thumbs/decoder.c`) reads the video, with a small FFmpeg that has the video readers and nothing else: no network, no scripts, no settings. A new one is started for every video, in a box of Windows' own (an AppContainer without any rights). It can't open the video or any of your files, go online or start a program. It gets at most 1 GB of memory and 15 seconds, and then it's ended.
+
+A video that is broken or has no picture keeps Windows' usual icon. If the picture a tenth of the way in is black, Dōga looks further on.
+
+- It's registered for you only, without administrator rights. With Windows' administrator prompts (UAC) switched off completely, Windows ignores such registrations, and no pictures appear.
+- If another program already makes the pictures for one of these kinds, it keeps it.
+- Switching it off, or uninstalling, removes all of it. Windows keeps pictures it has already made until it clears its own cache.
+- The portable version doesn't have it, because it leaves nothing in Windows.
 
 ### Playlists and network access on Windows
 
@@ -172,7 +189,7 @@ To switch the check off, go to Settings › About › Updates › Never. "Check 
 ### Releasing (maintainers)
 
 - One time: `doga.exe --gen-update-key`. This writes the private key to `%USERPROFILE%\.doga-release\update.key` and the public key to `assets/update.pub`. Back up the private key and never commit it. Losing it means a new key, and everyone has to update by hand once.
-- Each release: bump `version` in `Cargo.toml`, then run `tools/build-installer.ps1`. It builds, packs and signs `dist/Doga-Setup-<version>.exe(.sig)` and zips `dist/Doga-<version>-portable.zip`. Run `android\build.ps1 -Release` for `dist/Doga-<version>.apk` (signed with the Android release key, see [android/README.md](android/README.md)). Upload the four files to a GitHub release tagged `v<version>`.
+- Each release: bump `version` in `Cargo.toml`, `thumbs/Cargo.toml` and `android/core/Cargo.toml`, then run `tools/build-installer.ps1`. It builds, packs and signs `dist/Doga-Setup-<version>.exe(.sig)` and zips `dist/Doga-<version>-portable.zip`. Run `android\build.ps1 -Release` for `dist/Doga-<version>.apk` (signed with the Android release key, see [android/README.md](android/README.md)). Upload the four files to a GitHub release tagged `v<version>`.
 
 ## Startup animation
 
