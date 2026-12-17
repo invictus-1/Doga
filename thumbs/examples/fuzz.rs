@@ -2,6 +2,8 @@
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
 //! Damages videos at random, in memory, and looks at what comes of it.
+//! ONLY in a test PC (Security/testpc), never on an everyday one: by chance it can make a file that attacks
+//! a real fault in some program, and in memory the antivirus doesn't see it.
 //!   cargo run --example fuzz <doga-thumbs.exe> <seconds> <seed> <video>...        (after: one make)
 
 use std::sync::{atomic::{AtomicU32, Ordering::Relaxed}, Mutex};
