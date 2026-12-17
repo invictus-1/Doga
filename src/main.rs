@@ -167,10 +167,11 @@ fn run_player() {
     // One window: if Dōga is already open, hand it the files (or bring it forward) and leave.
     // (Debug UI test runs opt out so they never touch a Dōga you have open.)
     let dev_run = cfg!(debug_assertions) && std::env::var_os("DOGA_DEV_SCRIPT").is_some();
-    let first = dev_run || !ipc::another_instance();
-    if !first && ipc::forward(&args) {
-        return;
-    }
+    let first = dev_run || match ipc::launch(&args) {
+        ipc::Launch::First => true,
+        ipc::Launch::Handed => return,
+        ipc::Launch::Alone => false,
+    };
     // The first Dōga keeps the problem log. (Of the test runs only one with a folder of its own.)
     if first && (!dev_run || portable) {
         trouble::start(&data);
@@ -322,6 +323,9 @@ fn run_player() {
         }
     }
     problems::finish();
+    if !dev_run {
+        ipc::finish();
+    }
 }
 
 /// Dōga ends before it has a window.
@@ -394,6 +398,8 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
     let mut last_open = had_args.then(std::time::Instant::now);
     for ev in rx {
         match ev {
+            // too late for this window: ipc::finish opens Dōga again for it
+            ipc::Event::Open(_) if ipc::closing() => {}
             ipc::Event::WindowChanged => {
                 ipc::window_sampled();
                 remember();
@@ -407,7 +413,7 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
             ipc::Event::Open(files) => {
                 // several files opened together from Explorer arrive as separate launches
                 // a moment apart: queue them instead of each replacing the last
-                let together = last_open.is_some_and(|t| t.elapsed().as_millis() < 800);
+                let together = last_open.is_some_and(|t| t.elapsed().as_millis() < ipc::TOGETHER_MS as u128);
                 for (i, f) in files.iter().enumerate() {
                     let mode = if i == 0 && !together { "replace" } else { "append" };
                     let _ = m.command(&["loadfile", f, mode]);

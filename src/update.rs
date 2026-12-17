@@ -527,6 +527,7 @@ pub fn spawn_install(m: Arc<Mpv>) {
             note(Problem::SetupStart, &e);
             return fail(&m, "couldn't start the installer");
         }
+        crate::ipc::stay_closed();
         let _ = m.command(&["quit"]);
     });
 }

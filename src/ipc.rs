@@ -7,6 +7,7 @@
 //! ("DogaIPC"). A second launch finds it, hands over its files with WM_COPYDATA (or just asks
 //! it to come forward), and exits. Several files opened at once from Explorer arrive within a
 //! moment of each other and are queued as one playlist instead of replacing each other.
+//! A launch that reaches a Dōga that is closing isn't lost: that one opens Dōga again for it.
 //!
 //! Drops: mpv's own drag-and-drop is off; the player window is subclassed to accept
 //! WM_DROPFILES, so the UI gets the drop point and can insert into the playlist where the
@@ -15,7 +16,8 @@
 use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::sync::mpsc::Sender;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::SeqCst};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use crate::win::wide;
 
@@ -71,12 +73,18 @@ extern "system" {
     fn GetWindowLongPtrW(h: Hwnd, idx: i32) -> isize;
     fn CallWindowProcW(prev: isize, h: Hwnd, m: u32, w: usize, l: isize) -> isize;
     fn PostMessageW(h: Hwnd, m: u32, w: usize, l: isize) -> i32;
+    fn DestroyWindow(h: Hwnd) -> i32;
+    fn IsWindow(h: Hwnd) -> i32;
+    fn GetMessageTime() -> i32;
+    fn InSendMessage() -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn CreateMutexW(sa: *const c_void, owner: i32, name: *const u16) -> *mut c_void;
     fn GetLastError() -> u32;
+    fn CloseHandle(h: *mut c_void) -> i32;
+    fn GetTickCount() -> u32;
     fn GetModuleHandleW(n: *const u16) -> *mut c_void;
 }
 
@@ -94,12 +102,17 @@ extern "system" {
 }
 
 const HWND_MESSAGE: isize = -3;
+const WM_CLOSE: u32 = 0x0010;
 const WM_ENDSESSION: u32 = 0x0016;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_COPYDATA: u32 = 0x004A;
 const WM_DROPFILES: u32 = 0x0233;
 const WM_TAKE_DROPS: u32 = 0x8000 + 0x44; // WM_APP + 'D'
+const WM_STOP_TAKING: u32 = 0x8000 + 0x45;
 const TAG: usize = 0x444F_4741; // "DOGA"
+
+/// Launches this close together are one selection in Explorer.
+pub const TOGETHER_MS: u32 = 800;
 
 pub enum Event {
     WindowChanged,
@@ -118,37 +131,169 @@ fn send(e: Event) {
     }
 }
 
-/// True when another Dōga is already running.
-pub fn another_instance() -> bool {
+/// "Dōga is running": kept for as long as this one takes other launches.
+static RUNNING: Mutex<isize> = Mutex::new(0);
+static LISTENER: AtomicIsize = AtomicIsize::new(0);
+
+/// Counts this Dōga as running. False when another one is: then it only does with `anyway`.
+fn claim(anyway: bool) -> bool {
     let name = wide(OsStr::new(r"Local\DogaPlayerSingleInstance"));
     let h = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-    // the handle is kept open for the life of the process on purpose
-    !h.is_null() && unsafe { GetLastError() } == 183 // ERROR_ALREADY_EXISTS
+    let first = h.is_null() || unsafe { GetLastError() } != 183; // ERROR_ALREADY_EXISTS
+    if first || anyway {
+        *lock(&RUNNING) = h as isize;
+    } else {
+        unsafe { CloseHandle(h) };
+    }
+    first
 }
 
-/// Hand files to the running instance. Waits briefly for it to finish starting up.
-pub fn forward(files: &[String]) -> bool {
+pub enum Launch {
+    /// No other Dōga is open.
+    First,
+    /// The open Dōga has the files now.
+    Handed,
+    /// Another Dōga is open and doesn't answer.
+    Alone,
+}
+
+/// One window: hands the files to the open Dōga, if there is one. Waits briefly for one that is
+/// just starting, and takes the place of one that closes meanwhile.
+pub fn launch(files: &[String]) -> Launch {
+    let came = unsafe { GetTickCount() };
     let cls = wide(OsStr::new("DogaIPC"));
+    let payload: Vec<u16> = files.join("\0").encode_utf16().chain(std::iter::once(0)).collect();
     let t0 = std::time::Instant::now();
-    let target = loop {
-        let h = unsafe { FindWindowExW(HWND_MESSAGE as Hwnd, std::ptr::null_mut(), cls.as_ptr(), std::ptr::null()) };
-        if !h.is_null() {
-            break h;
+    loop {
+        let late = t0.elapsed().as_secs_f32() > 4.0;
+        if claim(late) {
+            return Launch::First;
         }
-        if t0.elapsed().as_secs_f32() > 4.0 {
-            return false;
+        let target = unsafe { FindWindowExW(HWND_MESSAGE as Hwnd, std::ptr::null_mut(), cls.as_ptr(), std::ptr::null()) };
+        if !target.is_null() {
+            if hand_over(target, came, &payload) {
+                return Launch::Handed;
+            }
+            if unsafe { IsWindow(target) } != 0 {
+                return if claim(true) { Launch::First } else { Launch::Alone };
+            }
+        }
+        if late {
+            return Launch::Alone;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-    };
+    }
+}
+
+fn hand_over(target: Hwnd, came: u32, payload: &[u16]) -> bool {
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(target, &mut pid);
         AllowSetForegroundWindow(pid);
     }
-    let payload: Vec<u16> = files.join("\0").encode_utf16().chain(std::iter::once(0)).collect();
     let cds = CopyData { tag: TAG, size: (payload.len() * 2) as u32, data: payload.as_ptr() as *const c_void };
     let mut res = 0usize;
-    unsafe { SendMessageTimeoutW(target, WM_COPYDATA, 0, &cds as *const CopyData as isize, 0x2, 4000, &mut res) != 0 }
+    unsafe { SendMessageTimeoutW(target, WM_COPYDATA, came as usize, &cds as *const CopyData as isize, 0x2, 4000, &mut res) != 0 }
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// ------------------------------------------------------------------ launches that meet the close
+
+/// A launch that was handed over, and when it began (Windows' tick count).
+struct Start {
+    came: u32,
+    files: Vec<String>,
+}
+
+static STARTS: Mutex<Vec<Start>> = Mutex::new(Vec::new());
+/// When the person last asked this window for something (bit 32: ever). The last time before Dōga
+/// closes is when the close was asked for.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+static CLOSING: AtomicBool = AtomicBool::new(false);
+static STAY_CLOSED: AtomicBool = AtomicBool::new(false);
+
+/// Older launches have long been answered: whatever closes Dōga now has nothing to do with them.
+const FORGET_MS: u32 = 30_000;
+
+/// Whether `a` came before `b`. The tick count starts over every 49 days.
+fn before(a: u32, b: u32) -> bool {
+    (a.wrapping_sub(b) as i32) < 0
+}
+
+fn remember_start(came: u32, files: Vec<String>) {
+    let mut starts = lock(&STARTS);
+    starts.retain(|s| came.wrapping_sub(s.came) < FORGET_MS);
+    starts.push(Start { came, files });
+}
+
+/// Runs on the window's own thread, for a key, a click or a close. On a busy PC Windows delivers a
+/// later launch before an earlier close, so what counts is when it was asked for, not when it got here.
+unsafe fn asked() {
+    if !CLOSING.load(SeqCst) {
+        let at = if InSendMessage() != 0 { GetTickCount() } else { GetMessageTime() as u32 };
+        ASKED.store(1 << 32 | at as u64, SeqCst);
+    }
+}
+
+/// The window's X was pressed, so Dōga is about to go.
+pub fn closing() -> bool {
+    CLOSING.load(SeqCst)
+}
+
+/// The setup replaces Dōga next and opens it itself, or Windows is shutting down.
+pub fn stay_closed() {
+    STAY_CLOSED.store(true, SeqCst);
+}
+
+/// What the launches that came after the close wanted, as one command line. None: there were none.
+/// Files opened together stay one playlist, as in `ipc_loop`.
+fn left_behind(starts: &[Start], asked: Option<u32>, now: u32) -> Option<Vec<String>> {
+    let mut any = false;
+    let (mut files, mut settings, mut last) = (Vec::new(), false, None::<u32>);
+    for s in starts.iter().filter(|s| now.wrapping_sub(s.came) < FORGET_MS && !asked.is_some_and(|a| before(s.came, a))) {
+        any = true;
+        settings |= s.files.first().is_some_and(|f| f == crate::SETTINGS);
+        // full paths and addresses only: this goes on a command line
+        let mut new: Vec<String> = s.files.iter().filter(|f| !f.starts_with('-')).cloned().collect();
+        if new.is_empty() {
+            continue;
+        }
+        if !last.is_some_and(|t| s.came.wrapping_sub(t) < TOGETHER_MS) {
+            files.clear();
+        }
+        files.append(&mut new);
+        last = Some(s.came);
+    }
+    if files.is_empty() && settings {
+        files.push(crate::SETTINGS.into());
+    }
+    any.then_some(files)
+}
+
+/// The last thing Dōga does, once everything is saved: takes in the launches already on their way,
+/// lets go of "Dōga is running", and opens Dōga again for a launch that would end with it.
+pub fn finish() {
+    let h = LISTENER.load(SeqCst);
+    if h != 0 {
+        let mut res = 0usize;
+        unsafe { SendMessageTimeoutW(h as Hwnd, WM_STOP_TAKING, 0, 0, 0, 2000, &mut res) };
+    }
+    let running = std::mem::take(&mut *lock(&RUNNING));
+    if running != 0 {
+        unsafe { CloseHandle(running as *mut c_void) };
+    }
+    if STAY_CLOSED.load(SeqCst) {
+        return;
+    }
+    let asked = Some(ASKED.load(SeqCst)).filter(|a| *a != 0).map(|a| a as u32);
+    let Some(files) = left_behind(&lock(&STARTS), asked, unsafe { GetTickCount() }) else { return };
+    let Ok(exe) = std::env::current_exe() else { return };
+    if let Ok(child) = std::process::Command::new(exe).args(files).spawn() {
+        unsafe { AllowSetForegroundWindow(child.id()) };
+    }
 }
 
 unsafe extern "system" fn ipc_proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
@@ -162,9 +307,17 @@ unsafe extern "system" fn ipc_proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize
                 .filter(|p| !p.is_empty())
                 .map(|p| OsString::from_wide(p).to_string_lossy().into_owned())
                 .collect();
+            let came = if w == 0 { GetTickCount() } else { w as u32 };
+            remember_start(came, files.clone());
             send(Event::Open(files));
             return 1;
         }
+    }
+    // launches that came before this one have been taken in by now
+    if m == WM_STOP_TAKING {
+        LISTENER.store(0, SeqCst);
+        DestroyWindow(h);
+        return 1;
     }
     DefWindowProcW(h, m, w, l)
 }
@@ -192,6 +345,7 @@ pub fn serve(tx: Sender<Event>) {
         if h.is_null() {
             return;
         }
+        LISTENER.store(h as isize, SeqCst);
         let mut m: Msg = std::mem::zeroed();
         while GetMessageW(&mut m, std::ptr::null_mut(), 0, 0) > 0 {
             DispatchMessageW(&m);
@@ -215,15 +369,24 @@ pub fn raise(hwnd: isize) {
     }
 }
 
-static QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static QUEUED: AtomicBool = AtomicBool::new(false);
 
 pub fn window_sampled() {
-    QUEUED.store(false, std::sync::atomic::Ordering::Relaxed);
+    QUEUED.store(false, SeqCst);
 }
 
 unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> isize {
     let prev = *PREV_PROC.get().unwrap_or(&0);
+    // a key, a mouse button (on the picture or the frame), a touch
+    if matches!(m, 0x0100 | 0x0104 | 0x0201 | 0x0204 | 0x0207 | 0x020B | 0x00A1 | 0x0112 | 0x0240 | 0x0246) {
+        asked();
+    }
     match m {
+        WM_CLOSE => {
+            asked();
+            CLOSING.store(true, SeqCst);
+            CallWindowProcW(prev, h, m, w, l)
+        }
         // runs on the window's own thread, which OLE requires
         WM_TAKE_DROPS => {
             RevokeDragDrop(h);
@@ -232,7 +395,7 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
         }
         0x0047 => { // WM_WINDOWPOSCHANGED, including Snap, minimize and maximize
             let result = CallWindowProcW(prev, h, m, w, l);
-            if !QUEUED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            if !QUEUED.swap(true, SeqCst) {
                 send(Event::WindowChanged);
             }
             result
@@ -255,6 +418,7 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
         }
         // Windows signs out or shuts down, and ends Dōga without its usual way out
         WM_ENDSESSION if w != 0 => {
+            stay_closed();
             crate::problems::finish();
             CallWindowProcW(prev, h, m, w, l)
         }
@@ -282,5 +446,49 @@ pub fn take_drops(hwnd: isize) {
         }
         SetWindowLongPtrW(h, -4, player_proc as *const () as isize);
         PostMessageW(h, WM_TAKE_DROPS, 0, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn start(came: u32, files: &[&str]) -> Start {
+        Start { came, files: files.iter().map(|f| f.to_string()).collect() }
+    }
+    fn left(starts: &[Start], asked: Option<u32>, now: u32) -> Option<String> {
+        left_behind(starts, asked, now).map(|f| f.join("|"))
+    }
+
+    #[test]
+    fn a_launch_after_the_close_opens_again() {
+        let video = [start(1040, &[r"C:\v\two.mkv"])];
+        assert_eq!(left(&video, Some(1000), 3000).as_deref(), Some(r"C:\v\two.mkv"));
+        // in the same tick, and with a close that nothing noted (the window had only just come)
+        assert_eq!(left(&video, Some(1040), 3000).as_deref(), Some(r"C:\v\two.mkv"));
+        assert_eq!(left(&video, None, 3000).as_deref(), Some(r"C:\v\two.mkv"));
+        // without a video it simply opens
+        assert_eq!(left(&[start(1040, &[])], Some(1000), 3000).as_deref(), Some(""));
+        // the clock started over in between
+        assert_eq!(left(&[start(5, &["a"])], Some(u32::MAX - 5), 900).as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn a_launch_before_the_close_stays_closed() {
+        assert_eq!(left(&[], Some(1000), 3000), None);
+        assert_eq!(left(&[start(900, &["a"])], Some(1000), 3000), None);
+        assert_eq!(left(&[start(u32::MAX - 5, &["a"])], Some(5), 900), None);
+        assert_eq!(left(&[start(1000, &["a"])], None, 1000 + FORGET_MS), None);
+    }
+
+    #[test]
+    fn several_launches_after_the_close() {
+        let s = |later| [start(900, &["old"]), start(1040, &["a"]), start(1100, &["b", "c"]), start(later, &["d"])];
+        assert_eq!(left(&s(1200), Some(1000), 3000).as_deref(), Some("a|b|c|d"));
+        assert_eq!(left(&s(2500), Some(1000), 3000).as_deref(), Some("d"));
+        assert_eq!(left(&[start(1040, &["a"]), start(1900, &[])], Some(1000), 3000).as_deref(), Some("a"));
+        assert_eq!(left(&[start(1040, &[crate::SETTINGS])], Some(1000), 3000).as_deref(), Some(crate::SETTINGS));
+        // nothing that could be taken for one of Dōga's own switches
+        assert_eq!(left(&[start(1040, &["--uninstall", "--quiet"])], Some(1000), 3000).as_deref(), Some(""));
     }
 }
