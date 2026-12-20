@@ -1,5 +1,5 @@
--- Clicks on the picture: a single click does nothing, a double click toggles fullscreen.
--- Pausing stays on Space, the play button and the media keys.
+-- Clicks on the picture, as they come: a single click does nothing, a double click plays and pauses.
+-- (Every choice of Settings > Mouse is tried in the real app: Security/tests/apps/doga-clicks.py.)
 -- Run after ui/doga.lua in the review's isolated Lua harness (no window, no files):
 -- it drives the real handlers with a manual clock and counts what they ask mpv to do.
 local clock, pause, full, plays = 10, 0, 0, {}
@@ -44,7 +44,7 @@ st.w, st.h, st.s, st.idle, st.paused = 1100, 660, 1, false, true -- paused: the 
 st.path, st.dur = 'demo.mkv', 120
 apply_margin(); picture()
 press(); clock = clock + 1; counts(0, 0, 'single click')
-double(); counts(0, 1, 'double click')
+double(); counts(1, 0, 'double click')
 press(); clock = clock + 1; press(); clock = clock + 1; counts(0, 0, 'two slow clicks')
 point('play'); press(); clock = clock + 1; counts(1, 0, 'play button')
 bindings['play-pause'](); counts(1, 0, 'Space')
@@ -53,7 +53,7 @@ point('full'); press(); clock = clock + 1; counts(0, 1, 'fullscreen button')
 -- a double click that starts by closing a menu only closes it
 st.cm = { x = 100, y = 100, items = {} }; picture(); double(); counts(0, 0, 'double click on an open menu')
 assert(not st.cm, 'menu still open')
-picture(); double(); counts(0, 1, 'double click after the menu')
+picture(); double(); counts(1, 0, 'double click after the menu')
 
 st.idle = true; picture(); double(); counts(0, 0, 'start screen')
 st.idle = false; OPT.android = true; picture(); double(); counts(0, 0, 'phone taps')

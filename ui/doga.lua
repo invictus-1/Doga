@@ -126,6 +126,9 @@ local cfg = {
   recents = true,         -- list Continue and Recent on the start screen
   cw_backup = true,       -- Continue watching: Clear keeps a copy first (under Previous)
   cw_sort = 'recent',     -- Continue watching order: 'recent' | 'name' | 'left'
+  click_one = 'none',     -- the mouse on the picture: 'none' | 'pause' | 'full' (and 'mute' for the middle button)
+  click_two = 'pause',
+  click_mid = 'none',
   lib = {},               -- Library: sort, what is shown, closed folders (see "Library and Directories")
   keys = {},              -- hotkey overrides: action id → key ('' = unassigned)
 }
@@ -140,6 +143,7 @@ local function save_settings()
     audio_delay = cfg.audio_delay, display = cfg.display, placement = st.placement,
     series_tracks = cfg.series_tracks, ontop = cfg.ontop, recents = cfg.recents,
     web_streams = cfg.web_streams, cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
+    click_one = cfg.click_one, click_two = cfg.click_two, click_mid = cfg.click_mid,
   })
 end
 
@@ -2156,6 +2160,7 @@ end
 
 -- The page ------------------------------------------------------------------
 local SECTIONS = { 'General', 'Playback', 'Subtitles', 'Audio', 'Hotkeys', 'Problems', 'About' }
+if not OPT.android then table.insert(SECTIONS, 5, 'Mouse') end -- a phone has taps instead
 local ENGINE = {}
 
 open_settings = function(section)
@@ -2468,6 +2473,20 @@ local function section_rows(name)
         zone('set-device', x - 8 * s, y, w + 16 * s, 40 * s, { name = d.name })
       end }
     end
+  elseif name == 'Mouse' then
+    local what = { { 'Nothing', 'none' }, { 'Play / pause', 'pause' }, { 'Fullscreen', 'full' } }
+    local function choice(key, opts) return function(rx, y, clip) seg(clip, key, rx, y, opts, cfg[key]) end end
+    rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
+      txt(x, y + 26 * s, 'ON THE PICTURE', { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
+    end }
+    rows[#rows + 1] = row('One click', cfg.click_one ~= 'none' and cfg.click_two ~= 'none' and 'Waits a moment, in case it becomes a double-click' or 'A single click',
+      choice('click_one', what), 64, 320)
+    rows[#rows + 1] = row('Double-click', 'Two quick clicks', choice('click_two', what), 64, 320)
+    rows[#rows + 1] = row('Middle click', 'Pressing the wheel', choice('click_mid', { what[1], what[2], what[3], { 'Mute', 'mute' } }), 64, 380)
+    rows[#rows + 1] = row('Right-click', 'Opens the menu', nil)
+    rows[#rows + 1] = row('Wheel', 'Volume up and down', nil)
+    local function key(id) local k = hotkey_label(id); return k == '' and '—' or k end
+    rows[#rows + 1] = row('On the keyboard', key('pause') .. ' plays and pauses · ' .. key('full') .. ' is fullscreen · change them under Hotkeys', nil)
   elseif name == 'Hotkeys' then
     rows[#rows + 1] = { h = 52, draw = function(x, y, w, clip)
       txt(x, y + 18 * s, 'Click a key, then press the new one. Esc cancels.', { size = 12, color = T.muted, extra = clip })
@@ -4231,6 +4250,24 @@ local ACTIONS = {
   end,
 }
 
+-- Clicks on the picture itself do what Settings › Mouse says.
+function st.click(what)
+  if what == 'pause' then st.play_pause()
+  elseif what == 'full' then mp.commandv('cycle', 'fullscreen')
+  elseif what == 'mute' then mp.command('script-binding doga/mute') end
+end
+function st.double_gap() return (mp.get_property_number('input-doubleclick-time', 300) or 300) / 1000 end
+function st.one_click()
+  if OPT.android or st.idle or cfg.click_one == 'none' then return end
+  if st.click_timer then st.click_timer:kill(); st.click_timer = nil end
+  if cfg.click_two == 'none' then return st.click(cfg.click_one) end
+  -- Only once it's clear that no second click follows: a double-click mustn't do both.
+  st.click_timer = mp.add_timeout(st.double_gap() + 0.02, function()
+    st.click_timer = nil
+    if not (st.idle or st.settings or st.cm or st.menu or st.L.on) then st.click(cfg.click_one) end
+  end)
+end
+
 local function on_left(e)
   msg.debug('left', e.event, st.mx, st.my)
   if e.event == 'down' then skip_intro() end
@@ -4238,7 +4275,7 @@ local function on_left(e)
     render() -- make sure zones match what's on screen
     local z = hit()
     local now = mp.get_time()
-    -- a click that closes or uses a menu must not count as half of a double click (fullscreen)
+    -- a click that closes or uses a menu must not count as half of a double click
     if st.settings or st.cm or st.menu or st.L.on then st.menu_click = now end
     if st.settings then
       if st.capture and not (z and z.id == 'set-key') then stop_capture() end
@@ -4267,7 +4304,7 @@ local function on_left(e)
       end
       st.touch_until = now + 4
     end
-    if not z then return end -- a single click on the picture does nothing (Space pauses, a double click is fullscreen)
+    if not z then st.one_click(); return end
     if z.id == 'seek' and st.dur > 0 then
       st.drag = { id = 'seek', sx = z.data.sx, sw = z.data.sw, t = st.pos }
       seek_drag_update(false)
@@ -4453,13 +4490,18 @@ mp.add_key_binding(nil, 'sub-delay-plus', function()
   mp.commandv('add', 'sub-delay', 0.05)
   osd('subs', 'Subtitle delay', string.format('%+.2fs', mp.get_property_number('sub-delay') or 0))
 end, { repeatable = true })
--- A double click on the picture toggles fullscreen. Not on a control, a menu or a playlist row
--- (rows have their own double-click timer), and not when its first click closed a menu.
+-- A double click on the picture. Not on a control, a menu or a playlist row (rows have their own
+-- double-click timer), and not when its first click closed a menu.
 mp.add_key_binding(nil, 'dblclick', function()
   if OPT.android or st.idle or st.settings or st.cm or st.menu or st.L.on or st.drag or hit() then return end
-  local gap = (mp.get_property_number('input-doubleclick-time', 300) or 300) / 1000
-  if st.menu_click and mp.get_time() - st.menu_click <= gap then return end
-  mp.commandv('cycle', 'fullscreen')
+  if st.menu_click and mp.get_time() - st.menu_click <= st.double_gap() then return end
+  if cfg.click_two == 'none' then return end -- its two clicks have each done their own already
+  if st.click_timer then st.click_timer:kill(); st.click_timer = nil end
+  st.click(cfg.click_two)
+end)
+mp.add_key_binding(nil, 'midclick', function()
+  if OPT.android or st.idle or st.settings or st.cm or st.menu or st.L.on or hit() then return end
+  st.click(cfg.click_mid)
 end)
 mp.add_key_binding(nil, 'settings', function()
   if st.settings then close_settings() else open_settings() end

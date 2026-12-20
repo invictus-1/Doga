@@ -42,13 +42,13 @@ The video in these pictures is a set of test clips drawn for this page.
 | --- | --- |
 | **B** / Shift+B | next / previous audio track |
 | **V** / Shift+V | next / previous subtitle track (Off is part of the cycle) |
-| Space, the play button, media keys | play / pause (a video that has ended plays again from the start) |
+| Space, double-click, the play button, media keys | play / pause (a video that has ended plays again from the start) |
 | Right-click | menu: open, library, directories, audio, subtitles (+ delay), video (aspect, rotate, deinterlace, screenshot, copy frame), speed, theme, playlist, info, fullscreen, always on top |
 | ← / → | 5 seconds back / forward |
 | Shift+← / → or , / . | one frame |
 | ↑ / ↓, wheel | volume |
 | M | mute |
-| Enter, F, double-click | fullscreen |
+| Enter, F | fullscreen |
 | P | playlist panel |
 | Page Down / Page Up | next / previous in playlist |
 | I | info (Exact / Passthrough / Tone-mapped) |
@@ -72,6 +72,7 @@ Open with right-click › Settings… or **Ctrl+,**. The video keeps playing dim
 - **Playback:** seek step for ← → (3–30 s); hardware decoding (the picture is identical either way); your preferred audio and subtitle languages, with Clear; the same tracks for a whole series.
 - **Subtitles:** size (80–130%); whether dialogue moves above the controls.
 - **Audio:** volume on launch (remember or always 100%); audio delay; output device.
+- **Mouse:** what one click, a double-click and a middle click on the picture do: nothing, play / pause or fullscreen.
 - **Hotkeys:** click a key, press the new one, Esc cancels. A key that's already taken moves over, and the old action shows "—". Reset all brings back the defaults.
 - **Problems:** what went wrong in the last 30 days, see [Problems](#problems).
 - **About:** version and engine versions; update status with Check now and Daily/Never; the settings folder; GitHub and licenses.
