@@ -121,13 +121,14 @@ fn season(dir: &Scratch, show: &str) -> Vec<String> {
 
 #[test]
 fn files_opened_together_are_the_list() {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
     let dir = Scratch::new("together");
     let eps = season(&dir, "Show");
     let Some(m) = engine(&[]).map(Arc::new) else { return };
-    let opened: crate::Opened = Arc::new(Mutex::new(Some(Instant::now())));
+    let opened: crate::Opened = Default::default();
     // the second one comes 0.3 s after the first
     open(&m, &eps[0]);
+    *opened.lock().unwrap() = Some(Instant::now());
     crate::fill_when_all_are_here(&m, &dir.0, &opened);
     std::thread::sleep(Duration::from_millis(300));
     m.command(&["loadfile", &eps[1], "append"]).unwrap();

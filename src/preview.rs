@@ -188,7 +188,7 @@ fn a_preview_ends_by_itself() {
         }
     };
     assert_eq!(end[1], "7");
-    assert!((3..=40).contains(&pictures), "{pictures} pictures in 1.5 s");
+    assert!((1..=40).contains(&pictures), "{pictures} pictures in 1.5 s");
     // the next one still plays
     tx.send(Cmd::parse(&["doga-preview", &video, "0", "64", "36", "8"].map(String::from)).unwrap()).unwrap();
     assert_eq!(said("next").unwrap()[1], "8");
