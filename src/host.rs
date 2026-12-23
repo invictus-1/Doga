@@ -28,6 +28,21 @@ pub fn opt_quote(v: &str) -> String {
     format!("%{}%{}", v.len(), v)
 }
 
+/// Dōga's own pages, the only ones a message may open.
+pub fn own_page(url: &str) -> bool {
+    matches!(url, "https://github.com/invictus-1/Doga"
+        | "https://github.com/invictus-1/Doga#licence"
+        | "https://github.com/invictus-1/Doga/releases/latest")
+}
+
+#[test]
+fn only_the_three_ui_links() {
+    for suffix in ["", "#licence", "/releases/latest"] {
+        assert!(own_page(&format!("https://github.com/invictus-1/Doga{suffix}")));
+    }
+    assert!(!own_page("https://github.com/invictus-1/DogaOther"));
+}
+
 /// What belongs to one video and goes back to normal for the next: paused, the picked video track, how
 /// the picture was turned or stretched, and the subtitle delay (one saved with a file comes back with
 /// it). The speed stays: many keep it for a whole series.

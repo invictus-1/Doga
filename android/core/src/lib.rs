@@ -157,7 +157,7 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
                     }
                 }
                 // only Dōga's own pages, never an arbitrary URL from a message
-                Some("doga-open-url") if args.get(1).is_some_and(|u| u.starts_with("https://github.com/invictus-1/Doga")) => {
+                Some("doga-open-url") if args.get(1).is_some_and(|u| host::own_page(u)) => {
                     to_java(&format!("url {}", args[1]))
                 }
                 Some("doga-thumb") => {
