@@ -236,8 +236,8 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
     m.opt("force-window", "no");
     m.opt("idle", "yes");
     m.opt("keep-open", "yes");
-    // the app pauses whenever it leaves the screen; a video opened after that still plays
-    m.opt("reset-on-next-file", "pause");
+    // (paused too: the app pauses whenever it leaves the screen, and a video opened after that still plays)
+    m.opt("reset-on-next-file", host::PER_FILE);
     m.opt("background-color", "#000000");
     // a held finger is a seek or volume drag in the UI, never a window drag (that swallows the moves)
     m.opt("window-dragging", "no");
@@ -301,7 +301,7 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
         m.opt("resume-playback", "no");
     }
     m.opt("watch-later-dir", &p(&data.join("watch_later")));
-    m.opt("watch-later-options", "start,aid,sid,sub-delay");
+    m.opt("watch-later-options", host::KEPT_WITH_FILE);
 
     m.opt("input-default-bindings", "yes");
     m.opt("input-builtin-bindings", "no");

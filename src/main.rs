@@ -484,6 +484,7 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt("force-window", "yes");
     m.opt("idle", "yes");
     m.opt("keep-open", "yes");
+    m.opt("reset-on-next-file", host::PER_FILE);
     m.opt("autofit-larger", "90%x90%");
     // Preserve the old launch behaviour until we have a normal rectangle.
     let settings = read_settings(data);
@@ -586,7 +587,7 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     // only, so the picture is the same with or without it.
     m.opt("gpu-shader-cache", "yes");
     m.opt("gpu-shader-cache-dir", &p(&data.join("cache")));
-    m.opt("watch-later-options", "start,aid,sid,sub-delay");
+    m.opt("watch-later-options", host::KEPT_WITH_FILE);
 
     // Keys and chrome.
     m.opt("input-default-bindings", "yes");

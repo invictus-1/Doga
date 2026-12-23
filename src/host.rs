@@ -28,6 +28,14 @@ pub fn opt_quote(v: &str) -> String {
     format!("%{}%{}", v.len(), v)
 }
 
+/// What belongs to one video and goes back to normal for the next: paused, the picked video track, how
+/// the picture was turned or stretched, and the subtitle delay (one saved with a file comes back with
+/// it). The speed stays: many keep it for a whole series.
+pub const PER_FILE: &str = "pause,vid,video-aspect-override,video-rotate,deinterlace,sub-delay";
+
+/// What is kept with a video's place.
+pub const KEPT_WITH_FILE: &str = "start,aid,sid,sub-delay";
+
 /// When a single file is opened, fill the playlist with the rest of its series.
 pub fn on_file_loaded(m: &Mpv, data: &Path) {
     let t0 = std::time::Instant::now();

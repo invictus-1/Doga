@@ -73,6 +73,41 @@ pub fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// Opens a video and waits until it is there.
+pub fn open(m: &Mpv, path: &str) {
+    m.command(&["loadfile", path, "replace"]).unwrap();
+    until(path, || m.get_prop("path").as_deref() == Some(path) && m.get_prop("time-pos").is_some());
+}
+
+#[test]
+fn the_next_video_starts_plain() {
+    let dir = Scratch::new("next");
+    let (a, b) = (dir.video("a.mkv", 2), dir.video("b.mkv", 60));
+    let kept = dir.0.join("watch_later").to_string_lossy().into_owned();
+    let Some(m) = engine(&[("keep-open", "yes"), ("reset-on-next-file", crate::host::PER_FILE), ("watch-later-dir", &kept),
+        ("watch-later-options", crate::host::KEPT_WITH_FILE)]) else { return };
+    let is = |name: &str| m.get_prop(name).unwrap_or_default();
+    // played to its end, with choices of its own
+    open(&m, &a);
+    for (k, v) in [("speed", "1.5"), ("video-rotate", "90"), ("video-aspect-override", "4:3"), ("deinterlace", "yes"), ("sub-delay", "2")] {
+        m.set_prop(k, v);
+    }
+    until("the end", || is("eof-reached") == "yes" && is("pause") == "yes");
+    m.command(&["write-watch-later-config"]).unwrap();
+    m.set_prop("vid", "no");
+
+    open(&m, &b);
+    let now = ["pause", "video-rotate", "video-aspect-override", "deinterlace", "sub-delay", "vid", "speed"].map(is);
+    assert_eq!(now[0], "no", "it plays");
+    assert_eq!((now[1].as_str(), now[3].as_str(), now[5].as_str()), ("0", "no", "1"));
+    assert!(now[2].parse::<f64>().is_ok_and(|v| v <= 0.0), "{}", now[2]);
+    assert_eq!(now[4].parse(), Ok(0.0));
+    assert_eq!(now[6].parse(), Ok(1.5), "the speed stays");
+
+    open(&m, &a);
+    assert_eq!(is("sub-delay").parse(), Ok(2.0), "the delay saved with it comes back");
+}
+
 /// Runs the page (`ui/<page>.lua`), then `tools/test-<test>.lua` as its last part.
 fn page(page: &str, test: &str, opts: &str) {
     let read = |p: String| std::fs::read_to_string(Path::new(ROOT).join(p)).unwrap();
