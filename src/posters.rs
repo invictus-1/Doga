@@ -17,7 +17,7 @@
 //! Nothing is written to disk. A sheet's memory stays until the UI says it is done with it. The
 //! engine is shut down after a minute without work.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -100,7 +100,20 @@ struct State {
     sheets: HashMap<u64, Sheet>,
     kept: HashMap<Req, Kept>,
     wanted: VecDeque<Req>,
+    /// Computers whose files couldn't be opened. Each try costs seconds, so theirs come last.
+    away: HashSet<String>,
     clock: u64,
+}
+
+/// The computer in `\\computer\folder\video.mkv`.
+fn server(path: &str) -> Option<String> {
+    let name = path.strip_prefix(r"\\")?.split(['\\', '/']).next()?;
+    (!matches!(name, "" | "?" | ".")).then(|| name.to_lowercase())
+}
+
+/// Whether the file is there at all. A drive may be off, or still waking up.
+fn reachable(path: &str) -> bool {
+    path.contains("://") || std::fs::File::open(path).is_ok()
 }
 
 impl State {
@@ -123,6 +136,25 @@ impl State {
             }
         }
         self.sheets.insert(id, s);
+        self.away_last();
+    }
+
+    fn away_last(&mut self) {
+        if !self.away.is_empty() {
+            let (last, first): (Vec<_>, Vec<_>) = self.wanted.drain(..).partition(|r| server(&r.path).is_some_and(|s| self.away.contains(&s)));
+            self.wanted.extend(first.into_iter().chain(last));
+        }
+    }
+
+    /// Whether the file could be opened. If not it isn't kept as one without a picture: the next sheet
+    /// asks for it again.
+    fn found(&mut self, req: &Req, there: bool) {
+        let Some(s) = server(&req.path) else { return };
+        if there {
+            self.away.remove(&s);
+        } else if self.away.insert(s) {
+            self.away_last();
+        }
     }
 
     /// A poster is done: keep it, and put it on the sheets that wait for it (returned).
@@ -199,6 +231,11 @@ fn run(main: Arc<Mpv>, dll: PathBuf, shared: Arc<(Mutex<State>, Condvar)>) {
                 }
             }
         };
+        let there = reachable(&job.path);
+        shared.0.lock().unwrap().found(&job, there);
+        if !there {
+            continue;
+        }
         if eng.is_none() {
             match start_engine(&dll) {
                 Some(m) => {
@@ -284,5 +321,58 @@ mod tests {
         st.add(2, sheet("-10\t0\t0\ta\tb.mkv\n5\t2\t3\tc.mkv"));
         assert!(st.wanted.is_empty());
         assert_eq!(px(&st.sheets[&2]), want);
+    }
+
+    #[test]
+    fn a_computer_that_is_off_holds_nothing_up() {
+        let mut st = State::default();
+        let order = |st: &State| st.wanted.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+        let list = "5\t0\t0\t\\\\Nas\\a.mkv\n5\t0\t0\t\\\\nas\\b.mkv\n5\t0\t0\tC:\\c.mkv\n5\t0\t0\t\\\\other\\d.mkv";
+        let (a, b, c, d) = (r"\\Nas\a.mkv", r"\\nas\b.mkv", r"C:\c.mkv", r"\\other\d.mkv");
+        st.add(1, sheet(list));
+        assert_eq!(order(&st), [a, b, c, d]);
+        let first = st.wanted.pop_front().unwrap();
+        st.found(&first, false);
+        assert_eq!(order(&st), [c, d, b]);
+        // the next sheet asks for it again, last of all until it answers
+        st.add(2, sheet(list));
+        assert_eq!(order(&st), [c, d, a, b]);
+        st.found(&first, true);
+        st.add(3, sheet(list));
+        assert_eq!(order(&st), [a, b, c, d]);
+        assert_eq!((server(r"\\?\C:\a.mkv"), server(r"C:\a.mkv"), server("/storage/a.mkv")), (None, None, None));
+    }
+
+    #[test]
+    fn a_drive_that_comes_back_gets_its_pictures() {
+        use crate::lua_test::{dll, engine, Scratch};
+        let Some(dll) = dll() else { return };
+        let dir = Scratch::new("posters");
+        let page = dir.0.join("doga.lua");
+        std::fs::write(&page, "mp.register_script_message('doga-sheet-more', function(id) mp.commandv('script-message-to', 'main', 'more', id) end)
+            mp.commandv('script-message-to', 'main', 'ready')").unwrap();
+        let main = Arc::new(engine(&[("scripts", &page.to_string_lossy())]).unwrap());
+        let said = |what: &str| {
+            for _ in 0..100 {
+                if let Ev::ClientMessage(a) = main.wait(0.1) {
+                    if a[0] == what {
+                        return a.last().cloned();
+                    }
+                }
+            }
+            None
+        };
+        assert!(said("ready").is_some());
+        let posters = Posters::spawn(main.clone(), dll);
+        let (away, here) = (dir.0.join("away.mkv"), dir.video("here.mkv", 2));
+        let ask = |id: &str, files: &[&str]| {
+            let list = files.iter().map(|f| format!("0\t0\t0\t{f}")).collect::<Vec<_>>().join("\n");
+            posters.message(&["doga-sheet", id, "64", "36", "64", "36", &list].map(String::from));
+        };
+        ask("1", &[&away.to_string_lossy(), &here]);
+        assert_eq!(said("more").as_deref(), Some("1"));
+        assert_eq!(dir.video("away.mkv", 2), away.to_string_lossy());
+        ask("2", &[&away.to_string_lossy()]);
+        assert!(said("more").is_some()); // (for both sheets, the first one still waits for it too)
     }
 }
