@@ -108,6 +108,59 @@ fn the_next_video_starts_plain() {
     assert_eq!(is("sub-delay").parse(), Ok(2.0), "the delay saved with it comes back");
 }
 
+fn names(m: &Mpv) -> Vec<String> {
+    let n: usize = m.get_prop("playlist-count").unwrap().parse().unwrap();
+    (0..n).map(|i| m.get_prop(&format!("playlist/{i}/filename")).unwrap().rsplit('\\').next().unwrap().to_string()).collect()
+}
+
+/// A folder with twelve episodes.
+fn season(dir: &Scratch, show: &str) -> Vec<String> {
+    std::fs::create_dir(dir.0.join(show)).unwrap();
+    (1..=12).map(|n| dir.video(&format!(r"{show}\{show} - {n:02}.mkv"), 60)).collect()
+}
+
+#[test]
+fn files_opened_together_are_the_list() {
+    use std::sync::{Arc, Mutex};
+    let dir = Scratch::new("together");
+    let eps = season(&dir, "Show");
+    let Some(m) = engine(&[]).map(Arc::new) else { return };
+    let opened: crate::Opened = Arc::new(Mutex::new(Some(Instant::now())));
+    // the second one comes 0.3 s after the first
+    open(&m, &eps[0]);
+    crate::fill_when_all_are_here(&m, &dir.0, &opened);
+    std::thread::sleep(Duration::from_millis(300));
+    m.command(&["loadfile", &eps[1], "append"]).unwrap();
+    *opened.lock().unwrap() = Some(Instant::now());
+    std::thread::sleep(Duration::from_millis(1300));
+    assert_eq!(names(&m), ["Show - 01.mkv", "Show - 02.mkv"]);
+    // one by itself brings its series, at once when nothing was just opened
+    open(&m, &eps[2]);
+    crate::fill_when_all_are_here(&m, &dir.0, &opened);
+    assert_eq!(names(&m).len(), 12);
+    open(&m, &eps[3]);
+    *opened.lock().unwrap() = Some(Instant::now());
+    crate::fill_when_all_are_here(&m, &dir.0, &opened);
+    until("the series", || names(&m).len() == 12);
+}
+
+#[test]
+fn a_slow_folder_leaves_the_next_video_alone() {
+    let dir = Scratch::new("slow");
+    let (a, b) = (season(&dir, "First"), season(&dir, "Second"));
+    let Some(m) = engine(&[]) else { return };
+    let detect = crate::series::detect;
+    open(&m, &a[0]);
+    crate::host::fill_with(&m, &dir.0, |f| {
+        let found = detect(f);
+        open(&m, &b[5]);
+        found
+    });
+    assert_eq!(names(&m), ["Second - 06.mkv"]);
+    crate::host::fill_with(&m, &dir.0, detect);
+    assert_eq!((names(&m).len(), names(&m)[0].as_str()), (12, "Second - 01.mkv"));
+}
+
 /// The page finds a video again by its exact name. The engine gives the same one whether the video was
 /// opened by itself, came from a folder, or from a playlist written with "/".
 #[test]

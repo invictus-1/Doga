@@ -228,11 +228,16 @@ fn run_player() {
     if !cfg!(debug_assertions) || std::env::var_os("DOGA_UPDATE_TEST").is_some() {
         update::spawn_daily_check(mpv.clone(), data.clone());
     }
+    let opened: Opened = Default::default();
     {
         let m = mpv.clone();
         let had_args = !args.is_empty() && !settings_page;
+        if had_args {
+            *opened.lock().unwrap() = Some(std::time::Instant::now());
+        }
+        let opened = opened.clone();
         let placement = saved_placement(&read_settings(&data));
-        std::thread::spawn(move || ipc_loop(m, rx, had_args, placement));
+        std::thread::spawn(move || ipc_loop(m, rx, opened, placement));
     }
 
     step("event loop running");
@@ -242,7 +247,7 @@ fn run_player() {
         dev.run(&mpv);
         match ev {
             Ev::Shutdown => break,
-            Ev::FileLoaded => on_file_loaded(&mpv, &data),
+            Ev::FileLoaded => fill_when_all_are_here(&mpv, &data, &opened),
             Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("doga-open") => open_dialog(&mpv),
@@ -368,9 +373,30 @@ fn wait_for_a_slow_player() {
     assert!(!waiting_for_window(Duration::from_secs(30)));
 }
 
+/// When a launch last opened files, this one (the first of an Explorer multi-select) or another.
+type Opened = Arc<std::sync::Mutex<Option<std::time::Instant>>>;
+
+/// Fills the playlist with the video's series. Several files opened together arrive one after the other,
+/// so right after an opening it waits until no more come: they are the list then.
+fn fill_when_all_are_here(m: &Arc<Mpv>, data: &Path, opened: &Opened) {
+    let left = |o: &Opened| {
+        let t = (*o.lock().unwrap())?;
+        std::time::Duration::from_millis(ipc::TOGETHER_MS as u64).checked_sub(t.elapsed()).filter(|d| !d.is_zero())
+    };
+    if left(opened).is_none() {
+        return on_file_loaded(m, data);
+    }
+    let (m, data, opened) = (m.clone(), data.to_path_buf(), opened.clone());
+    std::thread::spawn(move || {
+        while let Some(d) = left(&opened) {
+            std::thread::sleep(d);
+        }
+        on_file_loaded(&m, &data);
+    });
+}
+
 /// Files from other launches, and drops on the player window.
-/// `had_args`: this launch opened files itself (the first of an Explorer multi-select).
-fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bool, placement: String) {
+fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Opened, placement: String) {
     // take over drops once the player window exists
     let t0 = std::time::Instant::now();
     let hwnd = loop {
@@ -397,7 +423,6 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
 
     // Selecting several files and pressing Enter with Dōga closed starts one launch per file:
     // this one has the first, the rest arrive here a moment later and must queue behind it.
-    let mut last_open = had_args.then(std::time::Instant::now);
     for ev in rx {
         match ev {
             // too late for this window: ipc::finish opens Dōga again for it
@@ -415,13 +440,13 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, had_args: bo
             ipc::Event::Open(files) => {
                 // several files opened together from Explorer arrive as separate launches
                 // a moment apart: queue them instead of each replacing the last
-                let together = last_open.is_some_and(|t| t.elapsed().as_millis() < ipc::TOGETHER_MS as u128);
+                let together = opened.lock().unwrap().is_some_and(|t| t.elapsed().as_millis() < ipc::TOGETHER_MS as u128);
                 for (i, f) in files.iter().enumerate() {
                     let mode = if i == 0 && !together { "replace" } else { "append" };
                     let _ = m.command(&["loadfile", f, mode]);
                 }
                 if !files.is_empty() {
-                    last_open = Some(std::time::Instant::now());
+                    *opened.lock().unwrap() = Some(std::time::Instant::now());
                 }
                 if hwnd != 0 {
                     ipc::raise(hwnd);

@@ -46,6 +46,13 @@ pub fn on_file_loaded(m: &Mpv, data: &Path) {
 }
 
 pub fn fill_playlist(m: &Mpv, data: &Path) {
+    // one at a time, or two would both find a single entry and add the series twice
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+    fill_with(m, data, series::detect);
+}
+
+pub fn fill_with(m: &Mpv, data: &Path, detect: impl Fn(&Path) -> Option<series::Series>) {
     // Settings › General › "Build the playlist from the folder"
     if read_settings(data).contains("\"autoplaylist\":false") {
         return;
@@ -66,13 +73,23 @@ pub fn fill_playlist(m: &Mpv, data: &Path) {
     if id <= trimmed {
         return;
     }
-    let Some(s) = series::detect(file) else {
+    let found = detect(file);
+    // the folder may have taken its time, and another video been opened since
+    let still = || m.get_prop("path").as_deref() == Some(&path) && num("playlist/0/id").unwrap_or(f64::MAX) == id
+        && m.get_prop("playlist-count").as_deref() == Some("1");
+    if !still() {
+        return;
+    }
+    let Some(s) = found else {
         // no series: the folder is only counted for the playlist's footer
         let dir_total = file
             .parent()
             .and_then(|d| std::fs::read_dir(d).ok())
             .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| series::is_video(&e.path())).count())
             .unwrap_or(1);
+        if !still() {
+            return;
+        }
         publish_series(m, None, dir_total, &[(path.clone(), String::new())]);
         return;
     };
