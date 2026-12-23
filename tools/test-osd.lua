@@ -25,3 +25,12 @@ for _, phone in ipairs({ true, false }) do
     end
   end
 end
+-- Glacier's ornament is a row of closed diamonds inside its strip; the big lattice stays one
+do
+  local strip = K.pattern('facets', 100, 20, 72, 8, 1)
+  assert(select(2, strip:gsub('m', '')) == 2 * 6, strip)
+  for x, y in strip:gmatch('(%d+) (%d+)') do
+    assert(tonumber(x) >= 400 and tonumber(x) <= 172 * 4 and tonumber(y) >= 80 and tonumber(y) <= 28 * 4, strip)
+  end
+  assert(select(2, K.pattern('facets', 0, 0, 40, 30, 1, 10):gsub('m', '')) == 2 * 12)
+end

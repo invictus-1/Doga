@@ -185,7 +185,17 @@ function K.pattern(kind, x, y, w, h, u, cell)
   local key = table.concat({ kind, r(x * 4), r(y * 4), r(w * 4), r(h * 4), r(u * 100), cell or 0 }, ',')
   if pattern_cache[key] then return pattern_cache[key] end
   local t = {}
-  if kind == 'facets' then
+  if kind == 'facets' and h < 2 * (cell or h) then
+    -- a strip of one row: diamonds side by side, because the lattice would read as XXXX there
+    local c = h
+    local m, d, pitch = c / 2, 1.8 * u, c * 1.4
+    for i = 0, math.max(0, math.floor((w - c) / pitch + 0.01)) do
+      local x0, x1 = x + i * pitch, x + i * pitch + c
+      local cx, cy = x0 + m, y + m
+      t[#t + 1] = K.poly({ x0, cy, cx, y, x1, cy, x1 - d, cy, cx, y + d, x0 + d, cy })
+      t[#t + 1] = K.poly({ x0, cy, x0 + d, cy, cx, y + c - d, x1 - d, cy, x1, cy, cx, y + c })
+    end
+  elseif kind == 'facets' then
     -- hairline X per cell: a diamond lattice
     local c = cell or h
     local th = 1.3 * u
