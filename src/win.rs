@@ -93,12 +93,14 @@ pub fn message_box(title: &str, text: &str) {
     unsafe { MessageBoxW(std::ptr::null_mut(), t.as_ptr(), c.as_ptr(), 0x10) };
 }
 
-/// Native "Open" dialog. Returns the chosen files (several when multi-selected).
-pub fn open_files(owner: isize, initial_dir: Option<&Path>) -> Vec<PathBuf> {
+/// Native "Open" dialog. Returns the chosen files (several when multi-selected). `listed`: Windows may
+/// put them in its own list of recent files.
+pub fn open_files(owner: isize, initial_dir: Option<&Path>, listed: bool) -> Vec<PathBuf> {
     const OFN_ALLOWMULTISELECT: u32 = 0x200;
     const OFN_EXPLORER: u32 = 0x80000;
     const OFN_FILEMUSTEXIST: u32 = 0x1000;
     const OFN_NOCHANGEDIR: u32 = 0x8;
+    const OFN_DONTADDTORECENT: u32 = 0x0200_0000;
     let exts = crate::series::VIDEO_EXTS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
     let filter_s = format!("Video files\0{exts}\0All files\0*.*\0\0");
     let filter: Vec<u16> = filter_s.encode_utf16().collect();
@@ -119,7 +121,7 @@ pub fn open_files(owner: isize, initial_dir: Option<&Path>) -> Vec<PathBuf> {
         max_file_title: 0,
         initial_dir: dir.as_ref().map_or(std::ptr::null(), |d| d.as_ptr()),
         title: title.as_ptr(),
-        flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR,
+        flags: OFN_ALLOWMULTISELECT | OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | if listed { 0 } else { OFN_DONTADDTORECENT },
         file_offset: 0,
         file_extension: 0,
         def_ext: std::ptr::null(),

@@ -276,7 +276,7 @@ fn run_player() {
             Ev::FileLoaded => fill_when_all_are_here(&mpv, &data, &opened),
             Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
-                Some("doga-open") => open_dialog(&mpv),
+                Some("doga-open") => open_dialog(&mpv, &data),
                 Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
                 Some("doga-lib-add") => add_folder_dialog(&mpv),
                 Some("doga-update-install") => update::spawn_install(mpv.clone()),
@@ -717,10 +717,10 @@ fn add_folder_dialog(m: &Mpv) {
     }
 }
 
-fn open_dialog(m: &Mpv) {
+fn open_dialog(m: &Mpv, data: &Path) {
     let owner: isize = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
     let dir = m.get_prop("path").and_then(|p| Path::new(&p).parent().map(Path::to_path_buf)).filter(|d| d.is_dir());
-    let files = win::open_files(owner, dir.as_deref());
+    let files = win::open_files(owner, dir.as_deref(), lists_recents(&read_settings(data)));
     for (i, f) in files.iter().enumerate() {
         let _ = m.command(&["loadfile", &f.to_string_lossy(), if i == 0 { "replace" } else { "append" }]);
     }
