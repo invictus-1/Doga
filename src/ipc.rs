@@ -69,6 +69,7 @@ extern "system" {
     fn SetForegroundWindow(h: Hwnd) -> i32;
     fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
     fn IsIconic(h: Hwnd) -> i32;
+    fn IsWindowVisible(h: Hwnd) -> i32;
     fn SetWindowLongPtrW(h: Hwnd, idx: i32, v: isize) -> isize;
     fn GetWindowLongPtrW(h: Hwnd, idx: i32) -> isize;
     fn CallWindowProcW(prev: isize, h: Hwnd, m: u32, w: usize, l: isize) -> isize;
@@ -358,14 +359,26 @@ pub fn serve_drops_only(tx: Sender<Event>) -> bool {
     TX.set(Mutex::new(tx)).is_ok()
 }
 
-/// Bring the player window forward (restoring it if minimized).
+/// The player window has been on the screen. Before that it is hidden because it isn't ready.
+static SHOWN: AtomicBool = AtomicBool::new(false);
+
+/// Bring the player window forward, restoring it if minimized, and showing it again if another
+/// program hid it.
 pub fn raise(hwnd: isize) {
     let h = hwnd as Hwnd;
     unsafe {
         if IsIconic(h) != 0 {
             ShowWindow(h, 9); // SW_RESTORE
+        } else if SHOWN.load(SeqCst) && IsWindowVisible(h) == 0 {
+            ShowWindow(h, 5); // SW_SHOW: as it was, maximized and fullscreen too
         }
         SetForegroundWindow(h);
+    }
+}
+
+unsafe fn seen(h: Hwnd) {
+    if !SHOWN.load(SeqCst) && IsWindowVisible(h) != 0 {
+        SHOWN.store(true, SeqCst);
     }
 }
 
@@ -395,6 +408,7 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
         }
         0x0047 => { // WM_WINDOWPOSCHANGED, including Snap, minimize and maximize
             let result = CallWindowProcW(prev, h, m, w, l);
+            seen(h);
             if !QUEUED.swap(true, SeqCst) {
                 send(Event::WindowChanged);
             }
@@ -445,6 +459,7 @@ pub fn take_drops(hwnd: isize) {
             return;
         }
         SetWindowLongPtrW(h, -4, player_proc as *const () as isize);
+        seen(h);
         PostMessageW(h, WM_TAKE_DROPS, 0, 0);
     }
 }

@@ -3812,6 +3812,8 @@ end
   mp.register_event('start-file', function()
     if L.on and ended ~= 'eof' then L.close() end
     ended = nil
+    -- An open right-click menu was about what was there before. A playlist entry's is still right.
+    if st.cm and not st.cm.row_id and not L.on then st.cm = nil; render() end
   end)
   -- Back from a video picked here returns here, as long as it is still that folder's
   function L.back_here()

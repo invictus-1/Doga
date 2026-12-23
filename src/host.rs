@@ -9,17 +9,37 @@ use std::path::Path;
 use crate::mpv::Mpv;
 use crate::series;
 
-/// settings.json as the UI script wrote it, spaces removed, for the simple `"key":value` checks
-/// the host does. Falls back to the previous copy if the file is missing or was cut short.
+/// settings.json as the UI script wrote it, without the blanks around keys and values, for the simple
+/// `"key":value` checks the host does. The texts themselves keep theirs. Falls back to the previous copy if the file is missing or was cut short.
 pub fn read_settings(data: &Path) -> String {
     for name in ["settings.json", "settings.json.bak"] {
-        let s = std::fs::read_to_string(data.join(name)).unwrap_or_default().replace(' ', "");
+        let s = without_blanks(&std::fs::read_to_string(data.join(name)).unwrap_or_default());
         let t = s.trim();
         if t.starts_with('{') && t.ends_with('}') {
             return s;
         }
     }
     String::new()
+}
+
+/// JSON without the blanks between its parts. What stands in quotes stays as it is.
+fn without_blanks(json: &str) -> String {
+    let (mut quoted, mut escaped) = (false, false);
+    json.chars().filter(|&c| {
+        if quoted {
+            (quoted, escaped) = (escaped || c != '"', !escaped && c == '\\');
+            return true;
+        }
+        quoted = c == '"';
+        !c.is_ascii_whitespace()
+    }).collect()
+}
+
+#[test]
+fn blanks_go_only_between_the_parts() {
+    assert_eq!(without_blanks("{ \"a\" : false,\r\n\t\"b c\": [ 1, \"d  e\" ] }"), r#"{"a":false,"b c":[1,"d  e"]}"#);
+    // a quote inside a text doesn't end it, a backslash before the last quote does
+    assert_eq!(without_blanks(r#"{ "a": "x \" : y", "b": "C:\\ d\\", "c": 1 }"#), r#"{"a":"x \" : y","b":"C:\\ d\\","c":1}"#);
 }
 
 /// One value inside mpv's comma-separated `script-opts`, length-quoted (`%n%text`) so a path

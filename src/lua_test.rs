@@ -182,8 +182,12 @@ fn a_video_has_one_name() {
 
 /// Runs the page (`ui/<page>.lua`), then `tools/test-<test>.lua` as its last part.
 fn page(page: &str, test: &str) {
+    page_in(&Scratch::new(&format!("lua-{test}")), page, test);
+}
+
+/// False: left out, there is no engine here.
+fn page_in(dir: &Scratch, page: &str, test: &str) -> bool {
     let read = |p: String| std::fs::read_to_string(Path::new(ROOT).join(p)).unwrap();
-    let dir = Scratch::new(&format!("lua-{test}"));
     let script = dir.0.join("run.lua");
     // the test is a function of its own: the page is close to the 200 locals Lua allows in one
     let whole = format!("{}\n;(function()\n{}\nend)()", read(format!("ui/{page}.lua")), read(format!("tools/test-{test}.lua")));
@@ -194,18 +198,34 @@ fn page(page: &str, test: &str) {
     let ui = Path::new(ROOT).join("ui").to_string_lossy().replace('\\', "/");
     let data = dir.0.to_string_lossy();
     let opts = format!("doga-uidir={},doga-datadir={}", crate::opt_quote(&ui), crate::opt_quote(&data));
-    let Some(m) = engine(&[("scripts", &script.to_string_lossy()), ("script-opts", &opts)]) else { return };
+    let Some(m) = engine(&[("scripts", &script.to_string_lossy()), ("script-opts", &opts)]) else { return false };
     let t0 = Instant::now();
     loop {
         assert!(t0.elapsed() < LIMIT, "{test}: no answer");
         if let Ev::ClientMessage(a) = m.wait(0.1) {
             if a[0] == "tested" {
-                return assert_eq!(a[1], "ok");
+                assert_eq!(a[1], "ok");
+                return true;
             }
         }
     }
 }
 
+/// From the window's place as the page saves it to the place it opens at. (Until 0.18.0 the spaces
+/// in it were lost on the way, and every window opened in the middle.)
+#[test]
+fn the_window_opens_where_it_was() {
+    let dir = Scratch::new("place");
+    if page_in(&dir, "doga", "place") {
+        let read = crate::saved_placement(&crate::read_settings(&dir.0));
+        assert_eq!(read, r"\\.\DISPLAY1 100 60 1100 680 3");
+        crate::sys::opens_at(&read, r"\\.\DISPLAY1", [100, 60, 1100, 680], 3);
+    }
+}
+#[test]
+fn open_menus() {
+    page("doga", "menu");
+}
 #[test]
 fn clicks() {
     page("doga", "clicks");

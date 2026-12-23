@@ -117,12 +117,19 @@ extern "system" {
     fn GetMonitorInfoW(m: *mut c_void, info: *mut MonitorInfoEx) -> i32;
 }
 
+#[link(name = "shcore")]
+extern "system" {
+    fn GetDpiForMonitor(m: *mut c_void, kind: i32, x: *mut u32, y: *mut u32) -> i32;
+}
+
 unsafe extern "system" fn collect_monitor(m: *mut c_void, _: *mut c_void, _: *mut c_void, data: isize) -> i32 {
     let list = &mut *(data as *mut Vec<Screen>);
     let mut info: MonitorInfoEx = std::mem::zeroed();
     info.size = std::mem::size_of::<MonitorInfoEx>() as u32;
     if GetMonitorInfoW(m, &mut info) != 0 {
-        list.push(screen(&info));
+        let (mut dpi, mut same) = (96, 96);
+        GetDpiForMonitor(m, 0, &mut dpi, &mut same);
+        list.push(Screen { dpi, ..screen(&info) });
     }
     1
 }
@@ -154,7 +161,7 @@ struct Placement {
 #[link(name = "user32")]
 extern "system" {
     fn GetWindowPlacement(h: Handle, wp: *mut Placement) -> i32;
-    fn SetWindowPlacement(h: Handle, wp: *const Placement) -> i32;
+    fn AdjustWindowRectExForDpi(r: *mut [i32; 4], style: u32, menu: i32, ex: u32, dpi: u32) -> i32;
     fn GetWindowLongW(h: Handle, index: i32) -> i32;
     fn IsWindowVisible(h: Handle) -> i32;
     fn MonitorFromWindow(h: Handle, flags: u32) -> Handle;
@@ -164,6 +171,7 @@ struct Screen {
     name: String,
     area: [i32; 4],
     primary: bool,
+    dpi: u32,
 }
 
 fn screen(info: &MonitorInfoEx) -> Screen {
@@ -174,6 +182,7 @@ fn screen(info: &MonitorInfoEx) -> Screen {
         name: String::from_utf16_lossy(&info.device[..n]),
         area: [x, y, x + (r - l), y + (b - t)],
         primary: info.flags & 1 != 0,
+        dpi: 96,
     }
 }
 
@@ -212,7 +221,12 @@ fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
         s.name.eq_ignore_ascii_case(name) && x < right && y < bottom && r > l && b > t
     });
     let i = found.or_else(|| screens.iter().position(|s| s.primary))?;
-    let [l, t, right, bottom] = screens[i].area;
+    let [mut l, t, mut right, mut bottom] = screens[i].area;
+    if found.is_some() {
+        // only what can be seen has to stay on the screen
+        let hidden = invisible(screens[i].dpi);
+        (l, right, bottom) = (l - hidden, right + hidden, bottom + hidden);
+    }
     let w = width.max(640).min(right - l);
     let h = height.max(360).min(bottom - t);
     if w <= 0 || h <= 0 { return None; }
@@ -232,23 +246,52 @@ fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
     }))
 }
 
-pub fn restore(hwnd: isize, saved: &str) {
-    if hwnd != 0 {
-        if let Some((_, wp)) = resolve(saved, &screens()) {
-            unsafe { SetWindowPlacement(hwnd as Handle, &wp) };
-        }
-    }
+/// The saved window in the engine's own terms, so that it opens there in one go: the screen's number,
+/// `geometry`, and whether it is maximized (`geometry` is what it goes back to then).
+pub fn opening(saved: &str) -> Option<(usize, String, bool)> {
+    let screens = screens();
+    let (i, wp) = resolve(saved, &screens)?;
+    let [l, t, ..] = screens[i].area;
+    Some((i, geometry([wp.rect[0] - l, wp.rect[1] - t, wp.rect[2] - l, wp.rect[3] - t], frame(screens[i].dpi), invisible(screens[i].dpi)), wp.show == 3))
 }
 
-pub fn saved_screen(saved: &str) -> Option<usize> {
-    resolve(saved, &screens()).map(|(i, _)| i)
+/// The frame Windows puts around the picture: left, top, right, bottom.
+fn frame(dpi: u32) -> [i32; 4] {
+    let mut f = [0; 4];
+    unsafe { AdjustWindowRectExForDpi(&mut f, 0x00CF_0000, 0, 0, dpi) }; // WS_OVERLAPPEDWINDOW
+    [-f[0], -f[1], f[2], f[3]]
+}
+
+/// How much of that frame can't be seen, left, right and below: all but a thin line.
+fn invisible(dpi: u32) -> i32 {
+    frame(dpi)[0] - (dpi as i32 / 96).max(1)
+}
+
+/// `geometry` for a window at `rect` on its screen, frame included. The engine wants the picture's size,
+/// and counts the place from where a window's visible edge touches the screen's.
+fn geometry([x, y, r, b]: [i32; 4], [left, top, right, bottom]: [i32; 4], invisible: i32) -> String {
+    format!("{}x{}+{}+{y}", r - x - left - right, b - y - top - bottom, x + invisible)
+}
+
+#[test]
+fn the_engine_gets_the_picture_without_its_frame() {
+    let at = |rect| geometry(rect, [8, 31, 8, 8], 7);
+    assert_eq!(at([100, 60, 1100, 680]), "984x581+107+60");
+    assert_eq!(at([-7, 0, 953, 1047]), "944x1008+0+0");
+}
+
+#[cfg(test)]
+pub fn opens_at(saved: &str, screen: &str, rect: [i32; 4], show: u32) {
+    let screens = [Screen { name: screen.into(), area: [0, 0, 1920, 1032], primary: true, dpi: 96 }];
+    let (_, p) = resolve(saved, &screens).unwrap();
+    assert_eq!((p.rect, p.show), (rect, show));
 }
 
 #[test]
 fn safe_window_bounds() {
     let screens = [
-        Screen { name: "Left".into(), area: [-1920, 0, 0, 1040], primary: false },
-        Screen { name: "Main".into(), area: [0, 0, 1280, 720], primary: true },
+        Screen { name: "Left".into(), area: [-1920, 0, 0, 1040], primary: false, dpi: 96 },
+        Screen { name: "Main".into(), area: [0, 0, 1280, 720], primary: true, dpi: 96 },
     ];
     let at = |s| resolve(s, &screens).unwrap();
     let (i, p) = at("Left -1500 40 -300 940 4");
@@ -257,9 +300,9 @@ fn safe_window_bounds() {
     assert_eq!(at("Left -1500 40 -300 940 3").1.show, 3);
     assert_eq!(at("Gone -1500 40 -300 940 3").1.rect, [40, 0, 1240, 720]);
     assert_eq!(at("Left 40 50 720 580 2").0, 1);
-    assert_eq!((at("Left -1928 40 -300 940 1").0, at("Left -1928 40 -300 940 1").1.rect), (0, [-1920, 40, -292, 940]), "touching the edge");
-    assert_eq!((at("Left -600 -20 200 1100 1").0, at("Left -600 -20 200 1100 1").1.rect), (0, [-800, 0, 0, 1040]), "over three edges");
-    assert_eq!(at("Main 1279 719 1280 720 1").1.rect, [640, 360, 1280, 720]);
+    assert_eq!((at("Left -1928 40 -300 940 1").0, at("Left -1928 40 -300 940 1").1.rect), (0, [-1927, 40, -299, 940]), "touching the edge");
+    assert_eq!((at("Left -600 -20 200 1100 1").0, at("Left -600 -20 200 1100 1").1.rect), (0, [-793, 0, 7, 1047]), "over three edges");
+    assert_eq!(at("Main 1279 719 1280 720 1").1.rect, [647, 367, 1287, 727]);
     for bad in ["", "Main 4 1 2 3 1", "Main -2147483648 2 400 500 1", "Main 1 2 700 500 0"] {
         assert!(resolve(bad, &screens).is_none());
     }

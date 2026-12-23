@@ -262,8 +262,7 @@ fn run_player() {
             *opened.lock().unwrap() = Some(std::time::Instant::now());
         }
         let opened = opened.clone();
-        let placement = saved_placement(&read_settings(&data));
-        std::thread::spawn(move || ipc_loop(m, rx, opened, placement));
+        std::thread::spawn(move || ipc_loop(m, rx, opened));
     }
 
     step("event loop running");
@@ -408,7 +407,7 @@ fn fill_when_all_are_here(m: &Arc<Mpv>, data: &Path, opened: &Opened) {
 }
 
 /// Files from other launches, and drops on the player window.
-fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Opened, placement: String) {
+fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Opened) {
     // take over drops once the player window exists
     let t0 = std::time::Instant::now();
     let hwnd = loop {
@@ -420,7 +419,6 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Open
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    sys::restore(hwnd, &placement);
     ipc::take_drops(hwnd);
     let mut last = String::new();
     let mut remember = || {
@@ -538,19 +536,30 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt("keep-open", "yes");
     m.opt("reset-on-next-file", host::PER_FILE);
     m.opt("autofit-larger", "90%x90%");
-    // Preserve the old launch behaviour until we have a normal rectangle.
+    // The window opens where it was closed, at the size it had, and keeps that whatever video comes.
+    // The engine is told before the window exists: one moved afterwards jumps, and its first video
+    // would put it back in the middle. The very first time it fits itself to the video there.
     let settings = read_settings(data);
-    let screen = sys::saved_screen(&saved_placement(&settings));
-    if let Some(i) = screen {
-        m.opt("screen", &i.to_string());
-        m.opt("auto-window-resize", "no");
-    } else if settings.contains("\"maximized\":true") {
+    let place = sys::opening(&saved_placement(&settings));
+    let maximized = match &place {
+        Some((i, geometry, maximized)) => {
+            m.opt("screen", &i.to_string());
+            m.opt("geometry", geometry);
+            m.opt("auto-window-resize", "no");
+            *maximized
+        }
+        None => {
+            m.opt("geometry", "50%:50%");
+            settings.contains("\"maximized\":true")
+        }
+    };
+    if maximized {
         m.opt("window-maximized", "yes");
     }
     // Open on the monitor it was last on. mpv on Windows numbers screens in EnumDisplayMonitors
     // order, so find the saved device's number in that same list. `fs-screen` stays at its
     // default: fullscreen then covers whichever monitor the window is on, also after a drag.
-    if let Some(d) = json_str_field(&settings, "display").filter(|_| screen.is_none()).map(|v| v.replace("\\\\", "\\")) {
+    if let Some(d) = json_str_field(&settings, "display").filter(|_| place.is_none()).map(|v| v.replace("\\\\", "\\")) {
         if let Some(i) = sys::monitors().iter().position(|n| n.eq_ignore_ascii_case(&d)) {
             m.opt("screen", &i.to_string());
         }
@@ -570,13 +579,12 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     }
     // Preferred languages (set from the right-click menu), applied before the first file loads.
     for (key, opt) in [("alang", "alang"), ("slang", "slang")] {
-        if let Some(v) = json_str_field(&settings, key).filter(|v| v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ',')) {
+        if let Some(v) = json_str_field(&settings, key).map(|v| v.replace(' ', "")).filter(|v| v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == ',')) {
             if !v.is_empty() {
                 m.opt(opt, &v);
             }
         }
     }
-    m.opt("geometry", "50%:50%");
     m.opt("cursor-autohide", "1500");
     // The chrome owns left-drag (seek bar, volume, playlist rows); the title bar moves the window.
     m.opt("window-dragging", "no");
