@@ -38,6 +38,10 @@ android {
         }
     }
     buildTypes {
+        getByName("debug") {
+            // DOGA_TEST_COPY=1: a test copy (io.github.invictus1.doga.test) beside the real Dōga, with its own data.
+            if (System.getenv("DOGA_TEST_COPY") != null) applicationIdSuffix = ".test"
+        }
         getByName("release") {
             isMinifyEnabled = false
             signingConfig = signingConfigs.findByName("release")
