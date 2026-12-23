@@ -20,6 +20,8 @@ for _, phone in ipairs({ true, false }) do
       local body = table.concat(out)
       assert(body:find('Audio', 1, true))
       if value == 'A' then assert(body:find('AAC', 1, true)) end
+      -- over several lines too, the first word is bold and the rest isn't
+      assert(body:find('\\b600}A', 1, true) and select(2, body:gsub('\\b600', '')) == 1, body)
     end
   end
 end

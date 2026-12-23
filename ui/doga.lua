@@ -1100,7 +1100,8 @@ local function draw_panel()
   local line1, line2
   if tab == 'continue' then
     line1, line2 = CW.footer()
-  elseif st.series and st.series.name and st.series.matched and st.series.matched > 1 and st.series.matched == n then
+  elseif st.series and st.series.name and st.series.matched and st.series.matched > 1 and st.series.matched == n
+    and (not st.path or st.series.entries and st.series.entries[st.path]) then -- (else it's the series of a list before this one)
     line1 = string.format('Auto · %d of %d videos in this folder', st.series.matched, st.series.total or st.series.matched)
     line2 = 'Series: ' .. st.series.name
   else
@@ -1383,8 +1384,25 @@ local function draw_osd(now)
     local h = (16 + 20 * #lines + (o.bar and 20 or 0)) * s
     fill(cut(x, y, w, h, 4 * s), T.scrim, SCRIM_A)
     icon(o.icon, x + 12 * s, y + 9 * s, 18 * s, o.off and T.muted or T.accent)
+    -- every letter keeps the weight and colour of its part; wrapping only moves the spaces
+    local look, k = {}, 0
+    for _, p in ipairs(parts) do
+      for ch in p[1]:gmatch('[%z\1-\127\194-\244][\128-\191]*') do if ch ~= ' ' then look[#look + 1] = p end end
+    end
     for i, line in ipairs(lines) do
-      txt(x + 38 * s, y + (18 + 20 * (i - 1)) * s, line, { size = 14 })
+      local rich, now_p = {}, nil
+      for ch in line:gmatch('[%z\1-\127\194-\244][\128-\191]*') do
+        if ch ~= ' ' then
+          k = k + 1
+          local p = look[k] or now_p
+          if p and p ~= now_p then
+            rich[#rich + 1] = '{\\1c&H' .. p[2] .. '&\\b' .. p[3] .. '}'
+            now_p = p
+          end
+        end
+        rich[#rich + 1] = esc(ch)
+      end
+      txt(x + 38 * s, y + (18 + 20 * (i - 1)) * s, table.concat(rich), { size = 14, raw = true })
     end
     if o.bar then
       local by, bw = y + h - 18 * s, math.max(0, room - 44 * s)
@@ -2963,7 +2981,7 @@ end
 -- The next file starts on its own tracks (lavfi-complex was file-local). Not cleared at
 -- end-file: quitting saves once more after it, and that save must still see the mix.
 -- (last_good goes too, or a file that fails to open would save the one before it without its mix)
-mp.register_event('start-file', function() st.mix, st.last_good, st.finished = nil, nil, nil end)
+mp.register_event('start-file', function() st.mix, st.last_good, st.finished, st.resumed = nil, nil, nil, nil end)
 mp.register_event('file-loaded', function()
   st.hide_path, st.cw_hide_path = nil, nil
   st.tell_playing()
@@ -4481,7 +4499,8 @@ mp.register_script_message('doga-update', function(state, version, extra)
     st.update_status = 'Up to date (checked just now)'
     osd('info', 'Update', 'Dōga is up to date')
   elseif state == 'error' then
-    st.update_status = 'Couldn’t check: ' .. (version or 'unknown error')
+    local loading = st.update and st.update.state == 'downloading'
+    st.update_status = (loading and 'Couldn’t update: ' or 'Couldn’t check: ') .. (version or 'unknown error')
     osd('info', 'Update', version or 'failed', nil, { off = true })
     if st.update then st.update.state = 'available' end
   end
@@ -4782,6 +4801,17 @@ mp.register_event('playback-restart', function()
     st.resumed = { pos = p, until_t = mp.get_time() + 6 }
     st.last_move = mp.get_time()
     render()
+  end
+end)
+
+-- Android: a video handed over by another app without its folder can be read only once. Played, it
+-- leaves the list, or "previous" would open nothing.
+mp.register_event('end-file', function(e)
+  for i, it in ipairs(OPT.android and mp.get_property_native('playlist') or {}) do
+    if it.id == e.playlist_entry_id and st.handle(it.filename) and not it.current then
+      mp.commandv('playlist-remove', i - 1)
+      return
+    end
   end
 end)
 

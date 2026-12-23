@@ -160,6 +160,10 @@ fn many_chapters() {
     page("doga", "chapters", "");
 }
 #[test]
+fn what_the_next_video_starts_with() {
+    page("doga", "next", "");
+}
+#[test]
 fn finished_videos() {
     page("doga", "watched", "");
 }
