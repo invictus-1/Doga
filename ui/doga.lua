@@ -486,7 +486,7 @@ do
   local TITLES, TOKENS, memo_n = {}, {}, 0
   local function memo_room()
     memo_n = memo_n + 1
-    if memo_n > 4000 then TITLES, TOKENS, memo_n = {}, {}, 0 end
+    if memo_n > 40000 then TITLES, TOKENS, memo_n = {}, {}, 0 end
   end
   local function clean_title_of(name)
     local s = basename(name):sub(-512):gsub('%.%w%w?%w?%w?%w?$', '') -- (the patterns below crawl on endless names)
@@ -3848,6 +3848,12 @@ end
     mp.command_native({ 'overlay-add', PREVIEW_ID, pv.x, pv.y, '&' .. addr, top * pv.pw * 4, 'bgra',
       pv.pw, math.max(1, math.min(pv.ph - top, r(pv.vh * q))), pv.pw * 4, pv.w, pv.vh })
     host('doga-preview-next', n)
+  end)
+  -- It has shown enough (see src/preview.rs): the still picture again. `pv` stays, or it would begin anew.
+  mp.register_script_message('doga-preview-end', function(n)
+    if not pv or tonumber(n) ~= pv.n or not pv.up then return end
+    mp.command_native({ 'overlay-remove', PREVIEW_ID })
+    pv.up = false
   end)
   -- Android: the app left the screen
   mp.register_script_message('doga-away', function()

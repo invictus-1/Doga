@@ -169,6 +169,10 @@ fn saving() {
     page("doga", "saving");
 }
 #[test]
+fn library() {
+    page("doga", "library");
+}
+#[test]
 fn finished_videos() {
     page("doga", "watched");
 }
