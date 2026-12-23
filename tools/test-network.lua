@@ -98,3 +98,21 @@ assert(local_files == f0 + 5 and not deferred)
 start(web, [[\\nas\lists\week.m3u]])
 assert(asks == a0 + 2 and deferred)
 st.network_answer(token, 'no')
+
+-- A shared file that needed the question isn't kept in any list, or Dōga would contact that computer again
+-- by itself. One the person opened, or one of a list on the same computer, is.
+write_json = function() return true end
+local ask = mp.commandv
+mp.commandv = function(cmd, target, name, ...) if name == 'doga-network-ask' then return ask(cmd, target, name, ...) end end
+local function watched(p, parent, answer)
+  fresh(); start(p, parent)
+  if answer then st.network_answer(token, answer) end
+  fire('start-file'); tell('path', p); tell('duration', 1400); tell('time-pos', 1390)
+  fire('end-file', { reason = 'eof' })
+end
+local function kept(p) return recent_for(p) ~= nil end
+recent = {}
+watched(share, 'week.m3u', 'yes'); assert(not kept(share) and #recent == 0)
+watched([[C:\films\one.mkv]], 'week.m3u'); assert(kept([[C:\films\one.mkv]]))
+watched([[\\nas\films\two.mkv]], [[\\nas\films\week.m3u]]); assert(kept([[\\nas\films\two.mkv]]))
+watched(share, ''); assert(kept(share) and #recent == 3)

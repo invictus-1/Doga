@@ -2775,7 +2775,7 @@ end
 function st.done(e) return e and (e.watched or e.seen) and not st.partway(e) or false end
 local function remember()
   local g = st.last_good
-  if not g or not g.path or not g.dur or g.dur <= 0 or st.web(g.path) then return end
+  if not g or not g.path or not g.dur or g.dur <= 0 or st.web(g.path) or g.asked then return end
   local entry = { path = g.path, pos = g.pos, dur = g.dur, watched = st.finished or g.pos / g.dur > 0.92, t = os.time() }
   local old = recent_for(g.path)
   if old and old.watched and not entry.watched and g.pos <= 120 then entry.pos, entry.dur, entry.watched = old.pos, old.dur, true end
@@ -2897,6 +2897,7 @@ do
       if not cfg.web_streams then return refuse() end
       return st.open_web()
     end
+    st.asked = q.path -- isn't listed anywhere, or Dōga would contact that computer again, unasked
     st.open_local(q.path, q.list)
   end
   function st.network_answer(id, answer)
@@ -2913,7 +2914,7 @@ do
   mp.register_script_message('doga-network-answer', st.network_answer)
   mp.add_hook('on_load', 40, function(hook)
     local path, list = mp.get_property('path') or '', mp.get_property('playlist-path') or ''
-    st.blocked = nil
+    st.blocked, st.asked = nil, nil
     if list == '' then return st.open_local(path, list) end
     local choice, web = st.hand[list], st.web(path)
     if web and choice then
@@ -4657,7 +4658,7 @@ end)
 obs('pause', 'bool', function(v) st.paused = v; st.tell_playing() end)
 obs('time-pos', 'number', function(v)
   st.pos = v or 0
-  if v and st.path and not st.handle(st.path) then st.last_good = { path = st.path, pos = v, dur = st.dur } end
+  if v and st.path and not st.handle(st.path) then st.last_good = { path = st.path, pos = v, dur = st.dur, asked = st.path == st.asked } end
 end)
 obs('duration', 'number', function(v) st.dur = v or 0 end)
 obs('demuxer-cache-time', 'number', function(v) st.cache = v or 0 end)
