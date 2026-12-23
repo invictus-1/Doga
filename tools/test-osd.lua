@@ -34,3 +34,16 @@ do
   end
   assert(select(2, K.pattern('facets', 0, 0, 40, 30, 1, 10):gsub('m', '')) == 2 * 12)
 end
+-- opened with a video that never arrives: the start screen comes by itself, once
+do
+  local add, now, late = mp.add_timeout, mp.get_time, {}
+  mp.add_timeout = function(s, fn) late[#late + 1] = { s, fn }; return {} end
+  OPT.hasfile, OPT.android, st.idle, st.osd, st.w, st.h, st.s, st.error = true, true, true, nil, 720, 1280, 1, nil
+  mp.get_time = function() return SCRIPT_T0 + 0.5 end
+  out = {}; draw_idle(720); draw_idle(720)
+  assert(#late == 1 and late[1][1] > 1.5 and late[1][1] < 2 and not intro.idle_t0, 'nothing draws it later')
+  mp.get_time = function() return SCRIPT_T0 + 0.5 + late[1][1] end
+  late[1][2]()
+  assert(intro.idle_t0, 'the start screen stayed away')
+  mp.add_timeout, mp.get_time, OPT.hasfile = add, now, false
+end

@@ -1497,7 +1497,11 @@ local function draw_idle(vw)
   fill(rect(0, 0, vw, h), T.surface0)
   zone('idle', 0, 0, vw, h)
   -- launched with a file: stay a quiet frame until it arrives (no start-screen flash)
-  if OPT.hasfile and not st.error and mp.get_time() - SCRIPT_T0 < 2 and not st.demo_idle then return end
+  if OPT.hasfile and not st.error and mp.get_time() - SCRIPT_T0 < 2 and not st.demo_idle then
+    -- it may never come (the phone couldn't open it): nothing else draws the start screen then
+    intro.late = intro.late or mp.add_timeout(SCRIPT_T0 + 2.05 - mp.get_time(), function() render() end)
+    return
+  end
   if not intro.idle_t0 then intro.idle_t0 = mp.get_time(); animate(K.INTRO_LEN + 0.1) end
   local t = mp.get_time() - intro.idle_t0
   local ctx = K.new({ out = out, s = s, T = T, theme = TH, ui = OPT.ui, mono = OPT.mono })
