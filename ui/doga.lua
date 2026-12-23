@@ -864,8 +864,13 @@ local function draw_bar(vw)
     local pw = r(sw * played)
     fill(rect(sx, ty, r(sw * buf), th), T.lineStrong)
     fill(rect(sx, ty, pw, th), T.accent)
+    local last -- marks closer than three pixels are one: a file may have thousands of chapters
     for _, c in ipairs(st.chapters) do
-      if c.time > 0 and c.time < st.dur then fill(rect(sx + sw * c.time / st.dur - 1 * s, ty, 2 * s, th), T.surface0) end
+      local x = sx + sw * c.time / st.dur
+      if c.time > 0 and c.time < st.dur and (not last or x - last >= 3 * s) then
+        fill(rect(x - 1 * s, ty, 2 * s, th), T.surface0)
+        last = x
+      end
     end
     if active then
       kctx():thumb(sx + pw, ty + th / 2, 7 * s, T.accentBright)

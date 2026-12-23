@@ -156,6 +156,10 @@ fn clicks() {
     page("doga", "clicks", "");
 }
 #[test]
+fn many_chapters() {
+    page("doga", "chapters", "");
+}
+#[test]
 fn finished_videos() {
     page("doga", "watched", "");
 }
