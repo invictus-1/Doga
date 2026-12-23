@@ -171,7 +171,7 @@ local function render()
     ctx:txt(x0 + 64 * s, y0 + 36 * s, where, { size = 14, color = T.muted, alpha = a })
     local ly = y0 + 92 * s
     if OPT.auto then
-      ctx:txt(x0 + 64 * s, ly - 10 * s, 'Reopening Dōga…', { size = 14, color = T.accentBright, alpha = a })
+      if OPT.open then ctx:txt(x0 + 64 * s, ly - 10 * s, 'Reopening Dōga…', { size = 14, color = T.accentBright, alpha = a }) end
     elseif st.assoc then
       ctx:fill(K.cut(x0, ly, math.min(W - x0 * 2, 640 * s), 64 * s, 6 * s), T.surface1, a)
       ctx:icon('info', x0 + 16 * s, ly + 20 * s, 24 * s, T.signal, a)

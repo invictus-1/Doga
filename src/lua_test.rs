@@ -226,6 +226,10 @@ fn library() {
     page("doga", "library");
 }
 #[test]
+fn setups_last_page() {
+    page("installer", "installer");
+}
+#[test]
 fn finished_videos() {
     page("doga", "watched");
 }

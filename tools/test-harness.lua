@@ -2,6 +2,8 @@
 -- What src/lua_test.rs runs first, in an engine without a window or sound: it notes what the page
 -- registers, so a test (tools/test-*.lua, which runs as the last part of the page itself) can press a
 -- key, end a file or change a property without any of it happening.
+local getenv = os.getenv
+os.getenv = function(name) if name ~= 'APPDATA' then return getenv(name) end end -- nobody's own settings
 bindings, hooks, events, messages, observers = {}, {}, {}, {}, {}
 local function note(name, fn)
   local real = mp[name]

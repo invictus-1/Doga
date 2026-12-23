@@ -136,8 +136,7 @@ pub fn run_installer(pl: Payload) {
     let installed = std::fs::read_to_string(dir.join(MARKER)).unwrap_or_default();
     let newer = installed.trim().is_empty() || crate::update::is_newer(VERSION, installed.trim());
     let auto = std::env::args_os().any(|a| a == "--update") && existing && newer;
-    let had_desktop = sys::reg_get_str(UNINSTALL_KEY, "DesktopShortcut").map(|v| v == "1");
-    let had_assoc = sys::reg_key_exists(&format!(r"Software\Classes\{PROGID}"));
+    let (had_desktop, had_assoc) = had();
     // Ticked on a first install, and when updating by hand from a Dōga that didn't have it yet. An
     // update that runs by itself never switches on anything new.
     let thumbs = explorer::on() || !auto && !(existing && dir.join(explorer::FILES[0]).is_file());
@@ -151,7 +150,7 @@ pub fn run_installer(pl: Payload) {
             yn(existing),
             yn(dry_run()),
             yn(auto),
-            yn(had_desktop.unwrap_or(true)),
+            yn(desktop_ticked(auto, had_desktop, sys::desktop_dir().is_some_and(|d| d.join(SHORTCUT).exists()))),
             yn(if existing { had_assoc } else { true }),
             yn(thumbs),
             // Seikatsu updates apps that weren't open, and they should stay that way
@@ -254,6 +253,36 @@ fn progress(m: &Mpv, frac: f64, label: &str) {
     let _ = m.command(&["script-message-to", "installer", "setup-progress", &format!("{frac:.4}"), label]);
 }
 
+const SHORTCUT: &str = "Dōga.lnk";
+
+/// What the last setup added: the desktop shortcut (None: an old one that didn't say), the video types.
+fn had() -> (Option<bool>, bool) {
+    (sys::reg_get_str(UNINSTALL_KEY, "DesktopShortcut").map(|v| v == "1"), sys::reg_key_exists(&format!(r"Software\Classes\{PROGID}")))
+}
+
+/// Whether "Desktop shortcut" starts ticked. An update that runs by itself doesn't bring back one that was
+/// deleted by hand.
+fn desktop_ticked(auto: bool, had: Option<bool>, there: bool) -> bool {
+    had.unwrap_or(true) && (there || !auto)
+}
+
+/// What an earlier setup added and is no longer ticked: the desktop shortcut, the video types.
+fn unticked(want: &Want, had: (Option<bool>, bool)) -> (bool, bool) {
+    (!want.desktop && had.0 == Some(true), !want.assoc && had.1)
+}
+
+#[test]
+fn what_is_unticked_goes_and_what_was_deleted_stays_away() {
+    assert!(desktop_ticked(false, None, false) && desktop_ticked(false, Some(true), false), "by hand");
+    assert!(desktop_ticked(true, Some(true), true) && !desktop_ticked(true, Some(true), false), "by itself");
+    assert!(!desktop_ticked(true, Some(false), true) && !desktop_ticked(false, Some(false), false));
+    let want = |desktop, assoc| Want { desktop, assoc, thumbs: false };
+    assert_eq!(unticked(&want(false, false), (Some(true), true)), (true, true));
+    assert_eq!(unticked(&want(true, true), (Some(true), true)), (false, false));
+    assert_eq!(unticked(&want(false, false), (Some(false), false)), (false, false));
+    assert_eq!(unticked(&want(false, false), (None, false)), (false, false), "not known to be setup's");
+}
+
 /// What was ticked.
 struct Want {
     desktop: bool,
@@ -262,6 +291,7 @@ struct Want {
 }
 
 fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Result<(), String> {
+    let (no_desktop, no_assoc) = unticked(&want, had());
     let Want { desktop, assoc, thumbs } = want;
     let dry = dry_run();
     let exe = pl.exe_bytes().ok_or("could not read the installer")?;
@@ -305,7 +335,7 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Re
     swap.reserve(&dir.join(MARKER)).and_then(|mut f| f.write_all(VERSION.as_bytes())).map_err(|e| e.to_string())?;
     swap.finish().map_err(|e| format!("Could not replace the old files, so they were left as they are: {e}"))?;
 
-    let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), Some(if thumbs { "Adding pictures to Explorer" } else { "Tidying up" }), Some("Registering the uninstaller")]
+    let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), thumbs.then_some("Adding pictures to Explorer"), (!thumbs || no_desktop || no_assoc).then_some("Tidying up"), Some("Registering the uninstaller")]
         .into_iter()
         .flatten()
         .collect();
@@ -330,8 +360,14 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Re
                 explorer::switch_on(dir);
             }
             "Tidying up" => {
-                if explorer::on() {
+                if !thumbs && explorer::on() {
                     explorer::switch_off();
+                }
+                if let Some(d) = sys::desktop_dir().filter(|_| no_desktop) {
+                    let _ = std::fs::remove_file(d.join(SHORTCUT));
+                }
+                if no_assoc {
+                    unregister_types();
                 }
             }
             _ => register_uninstall(dir, &target_exe, total, desktop),
@@ -522,6 +558,17 @@ fn register_types(exe: &Path) {
         sys::reg_str(&format!(r"{caps}\FileAssociations"), &format!(".{ext}"), PROGID);
     }
     sys::reg_str(r"Software\RegisteredApplications", "Dōga", caps);
+    sys::assoc_changed();
+}
+
+fn unregister_types() {
+    sys::reg_delete_tree(&format!(r"Software\Classes\{PROGID}"));
+    sys::reg_delete_tree(r"Software\Classes\Applications\doga.exe");
+    sys::reg_delete_tree(r"Software\Doga");
+    for ext in series::VIDEO_EXTS {
+        sys::reg_delete_value(&format!(r"Software\Classes\.{ext}\OpenWithProgids"), PROGID);
+    }
+    sys::reg_delete_value(r"Software\RegisteredApplications", "Dōga");
     sys::assoc_changed();
 }
 
@@ -721,15 +768,8 @@ fn remove(dir: &Path) {
     if let Some(d) = sys::desktop_dir() {
         let _ = std::fs::remove_file(d.join("Dōga.lnk"));
     }
-    sys::reg_delete_tree(&format!(r"Software\Classes\{PROGID}"));
-    sys::reg_delete_tree(r"Software\Classes\Applications\doga.exe");
-    sys::reg_delete_tree(r"Software\Doga");
-    for ext in series::VIDEO_EXTS {
-        sys::reg_delete_value(&format!(r"Software\Classes\.{ext}\OpenWithProgids"), PROGID);
-    }
-    sys::reg_delete_value(r"Software\RegisteredApplications", "Dōga");
+    unregister_types();
     sys::reg_delete_tree(UNINSTALL_KEY);
-    sys::assoc_changed();
 
     // the folder itself, if nothing else is in it
     let _ = std::fs::remove_dir(&dir);
