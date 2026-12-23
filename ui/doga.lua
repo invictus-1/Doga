@@ -1146,7 +1146,7 @@ local function draw_panel()
         local tok = token or tostring(i)
         txt(x0 + 16 * s, y + 18 * s, fit(tok, 44 * s, 13 * s, true), { size = 13, mono = true, weight = 600, color = cur and T.accent or T.muted, extra = clip })
         local rec = not cur and recent_for(e.filename) or nil
-        local seen = rec and rec.watched
+        local seen = rec and (rec.watched or rec.seen)
         txt(x0 + 64 * s, y + 18 * s, fit(title, pw - (seen and 108 or 80) * s, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = clip })
         local meta, part
         if cur then
@@ -1615,7 +1615,7 @@ local function draw_idle(vw)
         head('RECENT')
         for i = 1, n do
           local rr = rows[i]
-          line('open', T.muted, basename(rr.path), rr.watched and 'Watched' or stopped(rr), rr.path)
+          line('open', T.muted, basename(rr.path), st.done(rr) and 'Watched' or stopped(rr), rr.path)
         end
       end
     end
@@ -2767,10 +2767,19 @@ end)
 ---------------------------------------------------------------------------
 -- Recent files
 ---------------------------------------------------------------------------
+-- `watched`: it was left at its end. `seen`: it was finished once, and that tick stays for good. Seen
+-- again, a video only counts as started after two minutes: a short look changes nothing.
+function st.partway(e)
+  return not e.watched and (e.pos or 0) > (e.seen and 120 or 5) and (e.dur or 0) > 0
+end
+function st.done(e) return e and (e.watched or e.seen) and not st.partway(e) or false end
 local function remember()
   local g = st.last_good
   if not g or not g.path or not g.dur or g.dur <= 0 or st.web(g.path) then return end
-  local entry = { path = g.path, pos = g.pos, dur = g.dur, watched = g.pos / g.dur > 0.92, t = os.time() }
+  local entry = { path = g.path, pos = g.pos, dur = g.dur, watched = st.finished or g.pos / g.dur > 0.92, t = os.time() }
+  local old = recent_for(g.path)
+  if old and old.watched and not entry.watched and g.pos <= 120 then entry.pos, entry.dur, entry.watched = old.pos, old.dur, true end
+  entry.seen = entry.watched or old and (old.watched or old.seen) or nil
   if g.path == st.hide_path then entry.hide = true end
   if g.path == st.cw_hide_path then entry.cw_hide = true end
   if st.mix and st.mix.path == g.path then entry.mix, entry.mix_aid = st.mix.vols, st.mix.prev end
@@ -2973,8 +2982,8 @@ local function refresh_continue()
   st.cont = nil
   local r0 = recent[1]
   if not r0 or not r0.path or r0.hide or r0.cw_hide then return end
-  if not r0.watched then
-    if (r0.pos or 0) > 5 then st.cont = { path = r0.path, pos = r0.pos, dur = r0.dur } end
+  if not st.done(r0) then
+    if st.partway(r0) then st.cont = { path = r0.path, pos = r0.pos, dur = r0.dur } end
     return
   end
   mp.commandv('script-message-to', 'main', 'doga-next', r0.path)
@@ -2982,10 +2991,10 @@ end
 mp.register_script_message('doga-next', function(j)
   local d = j and utils.parse_json(j)
   local r0 = recent[1]
-  if type(d) ~= 'table' or not r0 or not r0.watched or r0.hide or d['for'] ~= r0.path then return end
+  if type(d) ~= 'table' or not r0 or not st.done(r0) or r0.hide or d['for'] ~= r0.path then return end
   for _, e in ipairs(d.next or {}) do
     local rec = recent_for(e[1])
-    if not (rec and rec.watched) then
+    if not st.done(rec) then
       st.cont = { path = e[1], pos = rec and rec.pos or 0, dur = rec and rec.dur or 0, series = d.name }
       break
     end
@@ -3019,7 +3028,7 @@ do
   end
 
   local function in_progress(e)
-    return type(e) == 'table' and e.path and not e.watched and not e.cw_hide and (e.pos or 0) > 5 and (e.dur or 0) > 0
+    return type(e) == 'table' and e.path and not e.cw_hide and st.partway(e)
   end
   -- names compare with their numbers as numbers: "Ep 2" before "Ep 10"
   local function name_key(path)
@@ -3502,7 +3511,7 @@ end
   local function progress(path)
     local rec = recent_for(path)
     if not rec then return 'new' end
-    return rec.watched and 'seen' or (rec.pos or 0) > 5 and (rec.dur or 0) > 0 and 'part' or 'new'
+    return (rec.watched or rec.seen) and 'seen' or (rec.pos or 0) > 5 and (rec.dur or 0) > 0 and 'part' or 'new'
   end
   -- Every folder with videos of its own, in order, or sorted otherwise one group without a name.
   -- A video in two added folders is listed once. n: listed, total: all there are. has: what can
@@ -3815,7 +3824,7 @@ end
   local function state(path)
     local rec = recent_for(path)
     local cur = not st.idle and path == st.path
-    local seen = rec and rec.watched and not cur
+    local seen = rec and (rec.watched or rec.seen) and not cur
     local pos, dur = rec and rec.pos or 0, rec and rec.dur or 0
     if cur and st.dur > 0 then pos, dur = st.pos, st.dur end
     local part = not seen and pos > 5 and dur > 0 and math.min(1, pos / dur) or nil

@@ -138,6 +138,10 @@ fn clicks() {
     page("doga", "clicks", "");
 }
 #[test]
+fn finished_videos() {
+    page("doga", "watched", "");
+}
+#[test]
 fn network() {
     page("doga", "network", "");
 }
