@@ -221,7 +221,7 @@ pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
 
 /// Whether someone chose "Run as administrator". Not where Windows gives every program those rights.
 #[cfg(windows)]
-fn raised() -> bool {
+pub fn raised() -> bool {
     use std::ffi::c_void;
     #[link(name = "advapi32")]
     extern "system" {

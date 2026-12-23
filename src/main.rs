@@ -113,6 +113,15 @@ fn main() {
         }
         return;
     }
+    // Everything Dōga works with is this user's own: files, settings, registrations, all where any of their
+    // programs can write. An administrator's rights would let such a program reach further.
+    if let Some((told, code)) = refusal(trouble::raised(), &argv) {
+        if told {
+            win::system_libraries_only();
+            sys::info("Dōga", "Close this window and open Dōga normally, without Run as administrator. This also applies to setup and removal.");
+        }
+        std::process::exit(code);
+    }
     if argv.get(1).map(String::as_str) == Some("--uninstall") {
         win::system_libraries_only();
         setup::run_uninstaller(&argv);
@@ -127,6 +136,23 @@ fn main() {
         Ok(None) => run_player(),
         Err(()) => win::message_box("Dōga", "Could not read the program. Please get a fresh copy."),
     }
+}
+
+/// Chosen "Run as administrator": whether to say so, and the exit code. A setup nobody watches (Seikatsu's
+/// updates) only gets the code.
+fn refusal(raised: bool, args: &[String]) -> Option<(bool, i32)> {
+    let watched = !args.iter().skip(1).any(|a| a == "--no-open");
+    raised.then_some((watched, i32::from(!watched)))
+}
+
+#[test]
+fn run_as_administrator_is_refused() {
+    let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for a in [&["doga.exe"][..], &["doga.exe", "a.mkv"], &["doga.exe", "--uninstall"], &["Doga-Setup.exe", "--update"]] {
+        assert_eq!((refusal(true, &args(a)), refusal(false, &args(a))), (Some((true, 0)), None));
+    }
+    let quiet = args(&["Doga-Setup.exe", "--update", "--no-open"]);
+    assert_eq!((refusal(true, &quiet), refusal(false, &quiet)), (Some((false, 1)), None));
 }
 
 /// Opens the Settings page. Also what a second launch hands over in place of a file.

@@ -122,7 +122,7 @@ Each theme also has its own start-screen cover, shown above. The installer and u
 
 ## Install
 
-Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Doga/releases/latest). It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. You can add:
+Run `Doga-Setup-<version>.exe` from the [latest release](https://github.com/invictus-1/Doga/releases/latest). It installs just for you, with no admin rights, into `%LOCALAPPDATA%\Programs\Doga`. Dōga, its setup and its uninstaller don't start with "Run as administrator": they ask you to open them normally. You can add:
 - a Start menu shortcut (always) and a desktop shortcut,
 - "Open with" registration for video files (Windows then asks you to confirm Dōga in Default apps),
 - pictures of videos in Explorer, for the kinds Windows shows none for,
@@ -154,7 +154,6 @@ When something goes wrong, Dōga writes down what, in which part of Dōga, and w
 - Except for crashes, the same problem is written down only once in a few days.
 - It's the `Problems` folder in the settings folder. Uninstalling deletes it.
 - On Windows, Dōga says once, at the next start, when it didn't close properly.
-- A Dōga that runs as administrator keeps no list.
 
 On Android, 0.12.1 and older had the engine write a log of its own, `mpv.log`, which held the names of videos. Dōga no longer does that, and deletes the old file when it starts. If that fails, Settings › Problems says so, and it tries again at every start.
 
