@@ -3110,13 +3110,14 @@ do
     local b = CW.backups()[i]
     if not b then return end
     local list, fresh, n = {}, {}, 0
+    local before, hidden, hidden_path = recent, {}, st.cw_hide_path
     for k, e in ipairs(recent) do list[k] = e end
     for _, it in ipairs(b.items or {}) do
       if type(it) == 'table' and type(it.path) == 'string' then
         if it.path == st.cw_hide_path then st.cw_hide_path = nil end -- back for good, also once saved again
         local rec = recent_for(it.path)
         if rec then
-          if rec.cw_hide then rec.cw_hide = nil; n = n + 1 end
+          if rec.cw_hide then rec.cw_hide = nil; hidden[#hidden + 1] = rec; n = n + 1 end
         elseif (it.pos or 0) > 5 and (it.dur or 0) > 0 then
           local e = { path = it.path, pos = it.pos, dur = it.dur, t = it.t, watched = false, hide = true }
           local at = #list + 1
@@ -3134,17 +3135,26 @@ do
       k = k - 1
     end
     recent = list -- a new table, so the lookup by path is rebuilt
+    -- the copy goes only once its videos are safely back
+    if not write_json(recent_path, recent) then
+      for _, e in ipairs(hidden) do e.cw_hide = true end
+      recent, st.cw_hide_path = before, hidden_path
+      osd('list', 'Continue watching', 'not brought back', 'the list could not be saved')
+      return
+    end
     table.remove(CW.backups(), i)
     write_json(backups_path, CW.backups())
-    write_json(recent_path, recent)
     CW.gen, CW.scroll = CW.gen + 1, 0
     refresh_continue()
     osd('list', 'Continue watching', n == 1 and '1 video back' or (n .. ' videos back'))
   end
 
   function CW.forget(i)
-    table.remove(CW.backups(), i)
-    write_json(backups_path, CW.backups())
+    local b = table.remove(CW.backups(), i)
+    if not write_json(backups_path, CW.backups()) then
+      table.insert(CW.backups(), i, b)
+      osd('list', 'Continue watching', 'copy not deleted', 'the change could not be saved')
+    end
   end
 
   -- The toolbar's menus, opened under the link that was clicked.
@@ -3649,6 +3659,9 @@ end
     st.cm = { x = z.data.x, y = z.y + z.h, lib = kind, items = build(), build = build }
   end
 
+  local function save_dirs()
+    if not write_json(dirs_path, dirs) then osd('open', 'Directories', 'could not be saved', 'the change lasts until Dōga closes') end
+  end
   local function add(path, name)
     load()
     if #path > 3 and path:sub(-1) == SEP then path = path:sub(1, -2) end
@@ -3656,7 +3669,7 @@ end
       if d.path == path then osd('open', 'Directories', 'already there', name); return end
     end
     dirs[#dirs + 1] = { path = path, name = name }
-    write_json(dirs_path, dirs)
+    save_dirs()
   end
   mp.register_script_message('doga-lib-picked', function(...) -- from the Explorer window
     for _, path in ipairs({ ... }) do add(path, basename(path)) end
@@ -3672,7 +3685,7 @@ end
         for i = #dirs, 1, -1 do if dirs[i].path == it.path then table.remove(dirs, i) end end
         opt().dirs[it.path] = nil
         regroup()
-        write_json(dirs_path, dirs)
+        save_dirs()
         L.scan()
       end },
       { label = 'Cancel', fn = function() end },
@@ -4686,7 +4699,16 @@ obs('time-pos', 'number', function(v)
 end)
 obs('duration', 'number', function(v) st.dur = v or 0 end)
 obs('demuxer-cache-time', 'number', function(v) st.cache = v or 0 end)
-obs('volume', 'number', function(v) st.volume = v or 100 end)
+-- Saved once it has rested for a second, so it survives Windows shutting down with Dōga open.
+do
+  local timer, kept
+  obs('volume', 'number', function(v)
+    st.volume = v or 100
+    kept = kept or st.volume -- the first one is what was read at the start
+    if timer then timer:kill(); timer = nil end
+    if st.volume ~= kept then timer = mp.add_timeout(1, function() timer, kept = nil, st.volume; save_settings() end) end
+  end)
+end
 obs('mute', 'bool', function(v) st.mute = v end)
 obs('fullscreen', 'bool', function(v) st.fs = v end)
 -- Save the latest rectangle on ordinary shutdown as well as after a settled move.

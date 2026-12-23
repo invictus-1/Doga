@@ -127,7 +127,7 @@ fn a_video_has_one_name() {
 }
 
 /// Runs the page (`ui/<page>.lua`), then `tools/test-<test>.lua` as its last part.
-fn page(page: &str, test: &str, opts: &str) {
+fn page(page: &str, test: &str) {
     let read = |p: String| std::fs::read_to_string(Path::new(ROOT).join(p)).unwrap();
     let dir = Scratch::new(&format!("lua-{test}"));
     let script = dir.0.join("run.lua");
@@ -138,7 +138,8 @@ fn page(page: &str, test: &str, opts: &str) {
         read("tools/test-harness.lua".into())
     )).unwrap();
     let ui = Path::new(ROOT).join("ui").to_string_lossy().replace('\\', "/");
-    let opts = format!("doga-uidir={}{opts}", crate::opt_quote(&ui));
+    let data = dir.0.to_string_lossy();
+    let opts = format!("doga-uidir={},doga-datadir={}", crate::opt_quote(&ui), crate::opt_quote(&data));
     let Some(m) = engine(&[("scripts", &script.to_string_lossy()), ("script-opts", &opts)]) else { return };
     let t0 = Instant::now();
     loop {
@@ -153,29 +154,33 @@ fn page(page: &str, test: &str, opts: &str) {
 
 #[test]
 fn clicks() {
-    page("doga", "clicks", "");
+    page("doga", "clicks");
 }
 #[test]
 fn many_chapters() {
-    page("doga", "chapters", "");
+    page("doga", "chapters");
 }
 #[test]
 fn what_the_next_video_starts_with() {
-    page("doga", "next", "");
+    page("doga", "next");
+}
+#[test]
+fn saving() {
+    page("doga", "saving");
 }
 #[test]
 fn finished_videos() {
-    page("doga", "watched", "");
+    page("doga", "watched");
 }
 #[test]
 fn network() {
-    page("doga", "network", "");
+    page("doga", "network");
 }
 #[test]
 fn notices() {
-    page("doga", "osd", "");
+    page("doga", "osd");
 }
 #[test]
 fn track_names() {
-    page("doga", "tracks", "");
+    page("doga", "tracks");
 }
