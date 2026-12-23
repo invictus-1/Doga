@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-only
--- Load after the UI in the isolated review harness.
+-- Run by `cargo test` (src/lua_test.rs).
 local title = ('雪の日の音楽🎹'):rep(12)
 local played, rows = 0, {}
 st.track_rows(rows, { label = title, meta = 'AAC · 48 kHz', fn = function() played = played + 1 end })

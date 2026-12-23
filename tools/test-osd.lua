@@ -1,4 +1,4 @@
--- Run after ui/doga.lua in the review's isolated Lua harness (no files or windows).
+-- Run by `cargo test` (src/lua_test.rs, no files or windows).
 -- Only the message background uses a filled cut rectangle here. Check the rightmost
 -- point against the screen width in quarter pixels, then check the text survived.
 local title = ('記録'):rep(80) .. ' last'

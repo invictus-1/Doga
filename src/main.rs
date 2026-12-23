@@ -10,6 +10,8 @@ mod explorer;
 mod host;
 mod ipc;
 mod library;
+#[cfg(test)]
+mod lua_test;
 mod mpv;
 mod pack;
 mod posters;

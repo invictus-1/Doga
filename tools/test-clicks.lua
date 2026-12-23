@@ -1,6 +1,6 @@
 -- Clicks on the picture, as they come: a single click does nothing, a double click plays and pauses.
 -- (Every choice of Settings > Mouse is tried in the real app: Security/tests/apps/doga-clicks.py.)
--- Run after ui/doga.lua in the review's isolated Lua harness (no window, no files):
+-- Run by `cargo test` (src/lua_test.rs, no window, no files):
 -- it drives the real handlers with a manual clock and counts what they ask mpv to do.
 local clock, pause, full, plays = 10, 0, 0, {}
 mp.get_time = function() return clock end

@@ -1,5 +1,5 @@
 -- SPDX-License-Identifier: GPL-3.0-only
--- Isolated review harness only. All paths, file lookups and player commands are stubs.
+-- Run by `cargo test` (src/lua_test.rs). All paths, file lookups and player commands are stubs.
 local path, list, asks, opened, local_files, block, continues = '', '', 0, 0, 0, 0, 0
 local deferred, token, deadline, cancels = nil, nil, nil, 0
 local hook = {
