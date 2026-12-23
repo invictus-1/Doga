@@ -649,29 +649,100 @@ fn known_ui(dir: &Path) -> bool {
     stray_ui(dir).is_none()
 }
 
+/// The folders a setup that was ended from outside left in `parent`, over 120 MB each: only a real folder
+/// named `doga-setup-<number>`, older than `age`, with nothing but Dōga's own files in it.
+pub fn sweep_unpacked(parent: &Path, age: std::time::Duration) {
+    use std::os::windows::fs::MetadataExt;
+    let Ok(entries) = std::fs::read_dir(parent) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix("doga-setup-"));
+        if !number.is_some_and(|n| !n.is_empty() && n.len() <= 10 && n.bytes().all(|c| c.is_ascii_digit())) {
+            continue;
+        }
+        let dir = entry.path();
+        let old = |m: std::fs::Metadata| m.is_dir() && m.file_attributes() & 0x400 == 0 && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e >= age));
+        let Ok(inside) = std::fs::read_dir(&dir) else { continue };
+        let known = |e: std::io::Result<std::fs::DirEntry>| e.is_ok_and(|e| e.file_name().to_str().is_some_and(|n| inspect(&dir, n).is_ok()));
+        if !std::fs::symlink_metadata(&dir).is_ok_and(old) || !inside.into_iter().all(known) {
+            continue;
+        }
+        // a setup that is still open holds its engine, and then the folder stays
+        let dll = dir.join("libmpv-2.dll");
+        if std::fs::remove_file(&dll).is_err() && dll.exists() {
+            continue;
+        }
+        for f in crate::pack::ASSETS {
+            let _ = std::fs::remove_file(dir.join(f));
+        }
+        for d in ["ui/fonts", "ui/licenses", "ui", ""] {
+            let _ = std::fs::remove_dir(dir.join(d)); // only if empty
+        }
+    }
+}
+
+#[test]
+fn only_what_a_stopped_setup_left_is_swept() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = crate::lua_test::Scratch::new("unpacked");
+    let put = |name: &str, extra: &str| {
+        let d = root.0.join(name);
+        for f in crate::pack::ASSETS.iter().copied().chain([extra]).filter(|f| !f.is_empty()) {
+            let f = d.join(f);
+            std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+            std::fs::write(f, "x").unwrap();
+        }
+        d
+    };
+    let gone = [put("doga-setup-12", ""), put("doga-setup-13", "")];
+    std::fs::remove_file(gone[1].join("ui/kit.lua")).unwrap(); // stopped while unpacking
+    let kept = [put("doga-setup-14", "notes.txt"), put("doga-setup-15", "ui/fonts/mine.ttf"), put("doga-setup-1x", ""), put("doga-setup-", ""), put("other", "")];
+    let open = put("doga-setup-16", "");
+    let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(open.join("libmpv-2.dll")).unwrap();
+    let count = |d: &Path| std::fs::read_dir(d).map_or(0, |r| r.count()) + std::fs::read_dir(d.join("ui/fonts")).map_or(0, |r| r.count());
+    let full = count(&open);
+    let link = root.0.join("doga-setup-17");
+    let made = std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(root.0.join("other"))
+        .stdout(std::process::Stdio::null()).status().is_ok_and(|s| s.success());
+
+    sweep_unpacked(&root.0, std::time::Duration::from_secs(3600));
+    assert!(gone.iter().all(|d| d.exists()), "too new");
+    sweep_unpacked(&root.0, std::time::Duration::ZERO);
+    assert!(gone.iter().all(|d| !d.exists()));
+    assert!(kept.iter().all(|d| count(d) >= full), "touched one that isn't ours");
+    assert_eq!(count(&open), full, "touched one in use");
+    drop(held);
+    if made {
+        assert!(link.exists());
+        std::fs::remove_dir(&link).unwrap(); // the junction only
+    }
+}
+
+/// One file or folder of Dōga's, `rel` below `dir`: Err with the first thing that isn't.
+fn inspect(dir: &Path, rel: &str) -> Result<(), PathBuf> {
+    use std::os::windows::fs::MetadataExt;
+    let path = dir.join(rel.replace('/', "\\"));
+    let meta = std::fs::symlink_metadata(&path).map_err(|_| path.clone())?;
+    if meta.file_attributes() & 0x400 != 0 {
+        return Err(path);
+    }
+    if meta.is_file() {
+        return if crate::pack::ASSETS.contains(&rel) { Ok(()) } else { Err(path) };
+    }
+    if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/licenses") {
+        return Err(path);
+    }
+    for entry in std::fs::read_dir(&path).map_err(|_| path.clone())? {
+        let name = entry.map_err(|_| path.clone())?.file_name();
+        let Some(name) = name.to_str() else { return Err(path.join(name)) };
+        inspect(dir, &format!("{rel}/{name}"))?;
+    }
+    Ok(())
+}
+
 /// The first thing in the ui folder that isn't one of Dōga's own files (a link, a folder of its own,
 /// a desktop.ini or Thumbs.db that Windows put there, a note), as a full path to show. None: all known.
 fn stray_ui(dir: &Path) -> Option<PathBuf> {
-    use std::os::windows::fs::MetadataExt;
-    fn inspect(dir: &Path, rel: &str) -> Result<(), PathBuf> {
-        let path = dir.join(rel.replace('/', "\\"));
-        let meta = std::fs::symlink_metadata(&path).map_err(|_| path.clone())?;
-        if meta.file_attributes() & 0x400 != 0 {
-            return Err(path);
-        }
-        if meta.is_file() {
-            return if crate::pack::ASSETS.contains(&rel) { Ok(()) } else { Err(path) };
-        }
-        if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/licenses") {
-            return Err(path);
-        }
-        for entry in std::fs::read_dir(&path).map_err(|_| path.clone())? {
-            let name = entry.map_err(|_| path.clone())?.file_name();
-            let Some(name) = name.to_str() else { return Err(path.join(name)) };
-            inspect(dir, &format!("{rel}/{name}"))?;
-        }
-        Ok(())
-    }
     match std::fs::symlink_metadata(dir.join("ui")) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => Some(dir.join("ui")),

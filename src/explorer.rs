@@ -75,7 +75,34 @@ pub fn clear_away(p: &Path) -> bool {
         return true;
     }
     let name = format!("doga-uninstalled-{}{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
-    std::fs::rename(p, std::env::temp_dir().join(name)).is_ok()
+    move_away(p, &name, &temp_dirs())
+}
+
+/// The temporary folder, and the usual one if that is another: a file in use can only be moved on its own
+/// drive.
+pub fn temp_dirs() -> Vec<std::path::PathBuf> {
+    let mut dirs = vec![std::env::temp_dir()];
+    if let Some(usual) = std::env::var_os("LOCALAPPDATA").map(|l| Path::new(&l).join("Temp")) {
+        if !dirs.iter().any(|d| d.as_os_str().eq_ignore_ascii_case(&usual) || d == &usual) {
+            dirs.push(usual);
+        }
+    }
+    dirs
+}
+
+fn move_away(p: &Path, name: &str, to: &[std::path::PathBuf]) -> bool {
+    to.iter().any(|d| std::fs::rename(p, d.join(name)).is_ok())
+}
+
+#[test]
+fn a_file_goes_to_the_next_folder_if_the_first_wont_take_it() {
+    let dir = crate::lua_test::Scratch::new("away");
+    let (file, there) = (dir.0.join("doga-thumbs.dll"), dir.0.join("Temp"));
+    std::fs::create_dir(&there).unwrap();
+    std::fs::write(&file, "x").unwrap();
+    assert!(!move_away(&file, "a.tmp", &[dir.0.join("gone")]) && file.exists());
+    assert!(move_away(&file, "a.tmp", &[dir.0.join("gone"), there.clone()]) && !file.exists() && there.join("a.tmp").exists());
+    assert!(temp_dirs().contains(&std::env::temp_dir()));
 }
 
 /// Whether this is one of the two, or its .new or .old.

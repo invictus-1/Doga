@@ -237,7 +237,7 @@ fn notify(m: &Mpv, args: &[&str]) {
 /// once on the next launch without asking the network again.
 pub fn spawn_daily_check(m: Arc<Mpv>, data: PathBuf) {
     // the setups that brought this version (or an older one) are done with: don't leave them in TEMP
-    std::thread::spawn(|| sweep_staged(&std::env::temp_dir(), parse_version(VERSION).unwrap_or_default()));
+    std::thread::spawn(sweep);
     if PUBLIC_KEY.is_empty() {
         return;
     }
@@ -347,6 +347,14 @@ fn strict_version(v: &str) -> Option<(u32, u32, u32)> {
     let mut it = v.split('.').map(|n| (!n.is_empty() && n.len() <= 5 && n.bytes().all(|c| c.is_ascii_digit())).then(|| n.parse().ok()).flatten());
     let v = (it.next()??, it.next()??, it.next()??);
     it.next().is_none().then_some(v)
+}
+
+/// Clears away what earlier updates, setups and uninstallers left in the temporary folders.
+fn sweep() {
+    for dir in crate::explorer::temp_dirs() {
+        sweep_staged(&dir, parse_version(VERSION).unwrap_or_default());
+        crate::setup::sweep_unpacked(&dir, std::time::Duration::from_secs(3600));
+    }
 }
 
 /// Remove Dōga's own staging folders from earlier updates, and only those: a real folder (not a
