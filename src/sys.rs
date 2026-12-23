@@ -206,9 +206,10 @@ fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
     if width <= 0 || height <= 0 {
         return None;
     }
+    // (a window at the edge reaches a few pixels past it, with its invisible frame alone)
     let found = screens.iter().position(|s| {
         let [l, t, right, bottom] = s.area;
-        s.name.eq_ignore_ascii_case(name) && x >= l && y >= t && r <= right && b <= bottom
+        s.name.eq_ignore_ascii_case(name) && x < right && y < bottom && r > l && b > t
     });
     let i = found.or_else(|| screens.iter().position(|s| s.primary))?;
     let [l, t, right, bottom] = screens[i].area;
@@ -216,7 +217,7 @@ fn resolve(saved: &str, screens: &[Screen]) -> Option<(usize, Placement)> {
     let h = height.max(360).min(bottom - t);
     if w <= 0 || h <= 0 { return None; }
     let (x, y) = if found.is_some() {
-        (x.min(right - w), y.min(bottom - h))
+        (x.min(right - w).max(l), y.min(bottom - h).max(t))
     } else {
         (l + (right - l - w) / 2, t + (bottom - t - h) / 2)
     };
@@ -256,6 +257,8 @@ fn safe_window_bounds() {
     assert_eq!(at("Left -1500 40 -300 940 3").1.show, 3);
     assert_eq!(at("Gone -1500 40 -300 940 3").1.rect, [40, 0, 1240, 720]);
     assert_eq!(at("Left 40 50 720 580 2").0, 1);
+    assert_eq!((at("Left -1928 40 -300 940 1").0, at("Left -1928 40 -300 940 1").1.rect), (0, [-1920, 40, -292, 940]), "touching the edge");
+    assert_eq!((at("Left -600 -20 200 1100 1").0, at("Left -600 -20 200 1100 1").1.rect), (0, [-800, 0, 0, 1040]), "over three edges");
     assert_eq!(at("Main 1279 719 1280 720 1").1.rect, [640, 360, 1280, 720]);
     for bad in ["", "Main 4 1 2 3 1", "Main -2147483648 2 400 500 1", "Main 1 2 700 500 0"] {
         assert!(resolve(bad, &screens).is_none());
