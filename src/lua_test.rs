@@ -108,6 +108,24 @@ fn the_next_video_starts_plain() {
     assert_eq!(is("sub-delay").parse(), Ok(2.0), "the delay saved with it comes back");
 }
 
+/// The page finds a video again by its exact name. The engine gives the same one whether the video was
+/// opened by itself, came from a folder, or from a playlist written with "/".
+#[test]
+fn a_video_has_one_name() {
+    let dir = Scratch::new("names");
+    std::fs::create_dir(dir.0.join("Show")).unwrap();
+    let file = dir.video(r"Show\a.mkv", 2);
+    let list = dir.0.join("list.m3u");
+    std::fs::write(&list, format!("#EXTM3U\n{}\n", file.replace('\\', "/"))).unwrap();
+    for (from, demuxer) in [(Path::new(&file), "auto"), (&dir.0.join("Show"), "directory"), (&list, "playlist")] {
+        let Some(m) = engine(&[]) else { return };
+        let how = if demuxer == "auto" { "speed=1".to_string() } else { format!("demuxer={demuxer}") };
+        m.command(&["loadfile", &from.to_string_lossy(), "replace", "-1", &how]).unwrap();
+        until("the file", || m.get_prop("time-pos").is_some());
+        assert_eq!((m.get_prop("path"), m.get_prop("playlist/0/filename")), (Some(file.clone()), Some(file.clone())), "{demuxer}");
+    }
+}
+
 /// Runs the page (`ui/<page>.lua`), then `tools/test-<test>.lua` as its last part.
 fn page(page: &str, test: &str, opts: &str) {
     let read = |p: String| std::fs::read_to_string(Path::new(ROOT).join(p)).unwrap();
