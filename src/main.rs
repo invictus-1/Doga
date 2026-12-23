@@ -86,7 +86,7 @@ fn main() {
     if argv.get(1).map(String::as_str) == Some("--pack") {
         let out = PathBuf::from(argv.get(2).map(String::as_str).unwrap_or("Doga-Setup.exe"));
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let root = find_up(&exe_dir, &["vendor/mpv/libmpv-2.dll"]).and_then(|p| p.ancestors().nth(3).map(Path::to_path_buf));
+        let root = find_up(&exe_dir, 5, &["vendor/mpv/libmpv-2.dll"]).and_then(|p| p.ancestors().nth(3).map(Path::to_path_buf));
         match root.ok_or("vendor/mpv/libmpv-2.dll not found".to_string()).and_then(|r| pack::build(&out, &r)) {
             Ok(()) => {}
             Err(e) => {
@@ -99,7 +99,7 @@ fn main() {
     // release tooling: doga.exe --gen-update-key   |   doga.exe --sign <file>
     if argv.get(1).map(String::as_str) == Some("--gen-update-key") {
         let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
-        let root = find_up(&exe_dir, &["Cargo.toml"]).and_then(|p| p.parent().map(Path::to_path_buf));
+        let root = find_up(&exe_dir, 5, &["Cargo.toml"]).and_then(|p| p.parent().map(Path::to_path_buf));
         if let Err(e) = root.ok_or("project root not found".to_string()).and_then(|r| update::gen_key(&r)) {
             eprintln!("{e}");
             std::process::exit(1);
@@ -206,11 +206,11 @@ fn run_player() {
     }
     let _ = std::fs::create_dir_all(data.join("watch_later")).inspect_err(|e| trouble::note(Problem::Save, e));
 
-    let Some(dll) = find_up(&exe_dir, &["libmpv-2.dll", "vendor/mpv/libmpv-2.dll"]) else {
+    let Some(dll) = find_up(&exe_dir, LEVELS, &["libmpv-2.dll", "vendor/mpv/libmpv-2.dll"]) else {
         trouble::note(Problem::Missing, Detail::None);
         return cannot_start("libmpv-2.dll was not found.\n\nPut it next to doga.exe (or in vendor\\mpv\\ while developing).");
     };
-    let Some(ui) = find_up(&exe_dir, &["ui/doga.lua"]).and_then(|p| p.parent().map(Path::to_path_buf)) else {
+    let Some(ui) = find_up(&exe_dir, LEVELS, &["ui/doga.lua"]).and_then(|p| p.parent().map(Path::to_path_buf)) else {
         trouble::note(Problem::Missing, Detail::None);
         return cannot_start("The ui folder (ui\\doga.lua) was not found next to doga.exe.");
     };
@@ -486,12 +486,27 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Open
     }
 }
 
-/// Look for any of `rels` next to the exe, then in up to four parent folders
-/// (so `target\debug\doga.exe` finds the project's `ui` and `vendor`).
-fn find_up(start: &Path, rels: &[&str]) -> Option<PathBuf> {
-    start.ancestors().take(5).flat_map(|d| rels.iter().map(move |r| d.join(r))).find(|p| p.is_file())
+/// How many folders the player looks in for its engine and its interface: its own. While developing also
+/// the four above, so that `target\debug\doga.exe` finds the project's `ui` and `vendor`.
+const LEVELS: usize = if cfg!(debug_assertions) { 5 } else { 1 };
+
+/// Look for any of `rels` in `levels` folders, from `start` upwards.
+fn find_up(start: &Path, levels: usize, rels: &[&str]) -> Option<PathBuf> {
+    start.ancestors().take(levels).flat_map(|d| rels.iter().map(move |r| d.join(r))).find(|p| p.is_file())
 }
 
+#[test]
+fn a_finished_doga_only_looks_beside_itself() {
+    let dir = lua_test::Scratch::new("levels");
+    let own = dir.0.join("Doga");
+    std::fs::create_dir(&own).unwrap();
+    std::fs::write(dir.0.join("libmpv-2.dll"), "somebody's").unwrap();
+    assert_eq!(find_up(&own, 5, &["libmpv-2.dll"]), Some(dir.0.join("libmpv-2.dll")));
+    assert_eq!(find_up(&own, 1, &["libmpv-2.dll"]), None);
+    assert_eq!(LEVELS == 1, !cfg!(debug_assertions));
+    std::fs::write(own.join("libmpv-2.dll"), "Dōga's").unwrap();
+    assert_eq!(find_up(&own, 1, &["libmpv-2.dll"]), Some(own.join("libmpv-2.dll")));
+}
 
 fn saved_placement(settings: &str) -> String {
     json_str_field(settings, "placement").unwrap_or_default().replace("\\\\", "\\")
