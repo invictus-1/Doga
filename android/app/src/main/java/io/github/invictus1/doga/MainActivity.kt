@@ -72,7 +72,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         val ui = unpackUi()
         val data = File(filesDir, "data")
-        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, intent?.action == Intent.ACTION_VIEW)
+        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, state == null && intent?.action == Intent.ACTION_VIEW)
         if (err != null) {
             android.widget.Toast.makeText(this, "Dōga could not start: $err", android.widget.Toast.LENGTH_LONG).show()
             finish()
@@ -88,8 +88,9 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         }
         updater = Updater(this, data).also { it.testIntent(intent); it.register(); it.daily() }
         media = Media(this).also { it.foreground(true) }
-        // an activity Android made anew (another font size, say) finds its video still playing
-        if (!running || state == null) openIntent(intent)
+        // an activity Android made anew (another font size, say) finds its video still playing; and if Android
+        // had ended Dōga, that video may not be the last one any more (the start screen offers that)
+        if (state == null) openIntent(intent)
         if (!running) {
             running = true
             val ui = main
