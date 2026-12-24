@@ -4921,9 +4921,23 @@ mp.register_event('shutdown', function()
   mp.commandv('script-message-to', 'main', 'doga-bye')
 end)
 mp.add_periodic_timer(15, function() if not st.idle and not st.paused then remember(); st.keep_place() end end)
--- Android: the installer is about to replace the app (no quit on the way): save now
+-- Paused, that timer rests: the place is saved once, soon after the pause and after a jump made meanwhile.
+function st.keep_soon()
+  if st.keep_timer then st.keep_timer:kill() end
+  st.keep_timer = mp.add_timeout(2, function()
+    st.keep_timer = nil
+    if st.paused and not st.idle then remember(); st.keep_place() end
+  end)
+end
+mp.register_event('seek', st.keep_soon)
+mp.observe_property('pause', 'bool', function(_, v) if v then st.keep_soon() end end)
+-- No quit on the way: Windows shuts down (the host waits for the answer), or Android's installer is about
+-- to replace the app. Save now.
 function st.save_all() if not st.idle then st.keep_place() end; remember(); save_settings() end
-mp.register_script_message('doga-save', function() st.save_all() end)
+mp.register_script_message('doga-save', function(n)
+  st.save_all()
+  if n then mp.commandv('script-message-to', 'main', 'doga-saved', n) end
+end)
 
 ---------------------------------------------------------------------------
 -- Startup

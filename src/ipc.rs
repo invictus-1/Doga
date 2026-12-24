@@ -17,8 +17,10 @@ use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
 use std::sync::mpsc::Sender;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::SeqCst};
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Instant;
 
+use crate::mpv::Mpv;
 use crate::win::wide;
 
 type Hwnd = *mut c_void;
@@ -78,6 +80,7 @@ extern "system" {
     fn IsWindow(h: Hwnd) -> i32;
     fn GetMessageTime() -> i32;
     fn InSendMessage() -> i32;
+    fn PeekMessageW(m: *mut Msg, h: Hwnd, a: u32, b: u32, remove: u32) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -104,6 +107,7 @@ extern "system" {
 
 const HWND_MESSAGE: isize = -3;
 const WM_CLOSE: u32 = 0x0010;
+const WM_QUERYENDSESSION: u32 = 0x0011;
 const WM_ENDSESSION: u32 = 0x0016;
 const WM_SETTINGCHANGE: u32 = 0x001A;
 const WM_COPYDATA: u32 = 0x004A;
@@ -430,9 +434,15 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
             send(Event::Drop(pt[0], pt[1], files));
             0
         }
+        // Windows asks whether it may sign out or shut down: save already, there may be little time later
+        WM_QUERYENDSESSION => {
+            save();
+            CallWindowProcW(prev, h, m, w, l)
+        }
         // Windows signs out or shuts down, and ends Dōga without its usual way out
         WM_ENDSESSION if w != 0 => {
             stay_closed();
+            wait_saved();
             crate::problems::finish();
             CallWindowProcW(prev, h, m, w, l)
         }
@@ -446,8 +456,52 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
     }
 }
 
-/// Route file drops on the player window to us (call once its window exists).
-pub fn take_drops(hwnd: isize) {
+/// The engine, for the saves at a shutdown.
+static ENGINE: OnceLock<Arc<Mpv>> = OnceLock::new();
+/// The last save asked for (its number, and when), and the last one the page said is done.
+static SAVE: Mutex<(u64, Option<Instant>)> = Mutex::new((0, None));
+static SAVED: AtomicU64 = AtomicU64::new(0);
+
+/// Has the page save the place, the list and the settings (doga.lua, `doga-save`). Never on the window's own
+/// thread: the engine may be waiting for that one.
+fn save() {
+    let n = {
+        let mut last = lock(&SAVE);
+        *last = (last.0 + 1, Some(Instant::now()));
+        last.0
+    };
+    std::thread::spawn(move || {
+        if let Some(m) = ENGINE.get() {
+            let _ = m.command(&["script-message-to", "doga", "doga-save", &n.to_string()]);
+        }
+    });
+}
+
+/// The page saved everything (`doga-saved`).
+pub fn saved(n: u64) {
+    SAVED.fetch_max(n, SeqCst);
+}
+
+/// Waits until the save made at Windows' question is done, or a new one if that was a while ago. Windows
+/// gives a program five seconds before it calls it hung.
+unsafe fn wait_saved() {
+    let t0 = Instant::now();
+    if !lock(&SAVE).1.is_some_and(|t| t.elapsed().as_secs() < 3) {
+        save();
+    }
+    let n = lock(&SAVE).0;
+    let mut m: Msg = std::mem::zeroed();
+    while SAVED.load(SeqCst) < n && t0.elapsed().as_secs() < 4 {
+        // the engine asks this thread for things on the way, by sent messages: this answers only those
+        PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, 0x0040_0000); // PM_NOREMOVE | PM_QS_SENDMESSAGE
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Route file drops on the player window to us (call once its window exists), and what Windows says as it
+/// shuts down.
+pub fn take_drops(hwnd: isize, engine: Arc<Mpv>) {
+    let _ = ENGINE.set(engine);
     if PREV_PROC.get().is_some() || hwnd == 0 {
         return;
     }

@@ -304,6 +304,7 @@ fn run_player() {
                 }
                 Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),
+                Some("doga-saved") => ipc::saved(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0)),
                 Some("doga-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
                 // off the event loop: the folder may be on a drive that has to wake up first
                 Some("doga-next") => {
@@ -419,7 +420,7 @@ fn ipc_loop(m: Arc<Mpv>, rx: std::sync::mpsc::Receiver<ipc::Event>, opened: Open
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
-    ipc::take_drops(hwnd);
+    ipc::take_drops(hwnd, m.clone());
     let mut last = String::new();
     let mut remember = || {
         if let Some(saved) = sys::window_state(hwnd) {
