@@ -401,12 +401,17 @@ impl Swap {
 
     fn reserve(&mut self, p: &Path) -> std::io::Result<std::fs::File> {
         // In Dōga's own folder a doga.exe.new or .old can only be left from an earlier run whose
-        // cleanup failed (a virus scanner holding the file for a moment, say). A .new is never the
-        // only copy of anything. An .old is only a spare while its main file is here; without the
-        // main file it may be the only copy, so then stop and leave it.
+        // cleanup failed (a virus scanner holding the file for a moment, say), or that was cut off
+        // on the way. A .new is never the only copy of anything. An .old is only a spare while its
+        // main file is here; without it the update stopped between the two renames, so the .old
+        // goes back first and is there again should this one fail too.
         Self::clear(&Self::beside(p, ".new"))?;
         let old = Self::beside(p, ".old");
         if std::fs::symlink_metadata(&old).is_ok() {
+            let gone = std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+            if gone && Self::real_file(&old) {
+                std::fs::rename(&old, p)?;
+            }
             if !Self::real_file(p) {
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
                 return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{name} is missing and {name}.old is still here")));
@@ -482,7 +487,7 @@ impl Drop for Swap {
 }
 
 #[test]
-fn leftovers_of_an_earlier_run_are_cleared_unless_old_is_the_only_copy() {
+fn leftovers_of_an_earlier_run_are_cleared_and_an_only_copy_goes_back() {
     use std::fs;
     let dir = std::env::temp_dir().join(format!("doga-reserve-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
@@ -500,16 +505,34 @@ fn leftovers_of_an_earlier_run_are_cleared_unless_old_is_the_only_copy() {
     assert_eq!(fs::read_to_string(&main).unwrap(), "next");
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no .old or .new left");
 
-    // main file missing: the .old may be the only copy, so it stays and nothing is reserved
+    // cut off between the two renames: only the .old and the .new are there. Stopped again, the old
+    // one is back; finished, the new one is there and nothing else
+    for finished in [false, true] {
+        fs::remove_file(&main).unwrap();
+        fs::write(&old, "only copy").unwrap();
+        fs::write(&new, "half").unwrap();
+        let mut swap = Swap::default();
+        std::io::Write::write_all(&mut swap.reserve(&main).unwrap(), b"next").unwrap();
+        assert_eq!(fs::read_to_string(&main).unwrap(), "only copy");
+        if finished {
+            swap.finish().unwrap();
+        } else {
+            drop(swap);
+        }
+        assert_eq!(fs::read_to_string(&main).unwrap(), if finished { "next" } else { "only copy" });
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "no .old or .new left");
+    }
+
+    // something else in the main file's place: the .old may be the only copy, so it stays
     fs::remove_file(&main).unwrap();
+    fs::create_dir(&main).unwrap();
     fs::write(&old, "only copy").unwrap();
-    fs::write(&new, "half").unwrap();
     let mut swap = Swap::default();
     let e = swap.reserve(&main).unwrap_err();
     assert!(e.to_string().contains("doga.exe is missing"), "{e}");
     assert!(swap.0.is_empty());
     assert_eq!(fs::read_to_string(&old).unwrap(), "only copy");
-    assert!(!new.exists(), "a .new is never the only copy");
+    fs::remove_dir(&main).unwrap();
 
     // a folder in the place of a leftover is not removed
     fs::write(&main, "current").unwrap();
