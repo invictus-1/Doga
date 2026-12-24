@@ -93,6 +93,56 @@ for b = 0, 127 do ASCII_K[b] = 0.47 end
 for b = byte('A'), byte('Z') do ASCII_K[b] = 0.56 end
 for ch in ('mwMW'):gmatch('.') do ASCII_K[byte(ch)] = 0.72 end
 for ch in ('ilI.,:;|!\' '):gmatch('.') do ASCII_K[byte(ch)] = 0.25 end
+-- The font of what is read, by language. Chakra Petch has no Cyrillic and no letters of East Asia, and
+-- the same character is drawn differently in Chinese, Japanese and Korean, so each names its own.
+-- fs: CSS px to ASS \fs (libass sizes by full line height). letters: the widths of " " to "~" in
+-- hundredths of a CSS px, measured in the font's bold cut. two: every other letter of two bytes.
+local FSK_UI, FSK_MONO = 1.6, 1.2
+local PLAIN = { fs = FSK_UI, letters = ASCII_K, two = 0.47, kana = 1.0, wide = 1.0 }
+local FONTS = {
+  ru = { name = 'Segoe UI', phone = 'Roboto', fs = 1.2, phone_fs = 1.19, two = 0.54, kana = 1.0, wide = 1.0,
+    letters = { 25,27,39,53,50,76,64,23,30,30,39,62,22,36,22,37,50,36,50,50,52,50,50,48,50,50,22,22,62,62,62,40,86,60,54,56,65,47,45,63,66,26,36,55,44,83,69,68,53,68,56,49,50,63,58,87,56,52,53,30,36,30,62,37,26,47,54,42,54,48,31,54,52,24,24,47,24,80,53,54,54,54,33,39,33,53,46,68,45,46,42,30,25,30,62 },
+    -- А to я
+    cyrillic = { 60,54,54,44,66,47,83,49,69,69,55,63,83,66,68,66,53,56,50,53,70,56,70,62,88,92,66,75,54,56,94,55,47,53,50,36,52,48,71,42,54,54,47,50,66,53,54,53,54,42,39,46,66,45,56,52,74,77,56,68,48,42,76,48 } },
+  zh = { name = 'Microsoft YaHei UI', phone = 'Noto Sans CJK SC', fs = 1.245, phone_fs = 1.42, two = 0.57, kana = 0.98, wide = 0.98,
+    letters = { 29,34,51,63,60,91,89,30,38,38,48,75,28,43,28,46,60,60,60,60,60,60,60,60,60,60,28,28,75,75,75,46,101,74,67,66,78,56,55,75,80,33,46,68,54,101,83,80,64,80,68,59,61,76,70,105,69,64,64,38,46,38,75,44,33,57,65,51,65,57,40,65,63,29,30,58,29,96,63,64,65,65,42,48,41,63,57,83,57,56,50,38,33,38,75 } },
+  ja = { name = 'Yu Gothic UI', phone = 'Noto Sans CJK JP', fs = 1.3, phone_fs = 1.42, two = 0.54, kana = 0.77, wide = 0.98,
+    letters = { 27,30,43,58,54,82,70,25,33,33,43,68,24,39,24,41,54,39,54,54,56,54,55,53,54,55,24,24,68,68,68,43,94,66,59,61,70,51,49,68,72,29,39,60,48,91,75,74,57,74,61,53,54,69,63,95,61,57,58,33,54,33,68,41,28,51,59,46,59,52,34,59,57,26,26,51,26,87,57,59,59,59,36,42,35,57,50,74,49,50,46,33,27,33,68 } },
+  ko = { name = 'Malgun Gothic', phone = 'Noto Sans CJK KR', fs = 1.3, phone_fs = 1.42, two = 0.55, kana = 0.98, wide = 0.98,
+    letters = { 34,32,47,60,57,86,84,28,35,35,45,70,26,41,26,43,57,57,57,57,57,57,57,57,57,57,26,26,70,70,70,44,96,69,62,63,73,53,51,71,75,30,42,63,50,95,78,76,60,76,64,55,57,72,66,99,64,59,60,35,75,35,70,42,30,53,61,48,61,54,37,61,59,27,27,54,27,90,60,61,61,61,39,45,38,60,53,78,53,52,47,35,30,35,70 } },
+}
+for _, f in pairs(FONTS) do
+  local by = {}
+  for b = 0, 127 do by[b] = (f.letters[b - 31] or 60) / 100 end
+  f.letters = by
+end
+local FONT = PLAIN
+K.fs = FSK_UI
+-- The font the texts are in from now on. K.font is nil for the one the host names (Chakra Petch).
+function K.use_font(lang, android)
+  FONT = FONTS[lang] or PLAIN
+  K.font, K.fs = FONT.name, FONT.fs
+  if android and FONT.phone then
+    K.font, K.fs = FONT.phone, FONT.phone_fs
+    if lang == 'ja' then FONT.kana = FONT.wide end -- the phone's kana are as wide as every other sign
+  end
+end
+-- A language's font for its own name in the list of languages: font, size factor.
+function K.font_of(lang, android)
+  local f = FONTS[lang]
+  if f then return android and f.phone or f.name, android and f.phone_fs or f.fs end
+end
+-- Text in the mono font (times and the like): it has no letters of East Asia, so those come from the
+-- language's own font. s is escaped already.
+function K.mono_mix(s, mono, px)
+  if FONT.wide == 1 then return s end
+  local n
+  s, n = s:gsub('[\227-\237][\128-\191][\128-\191]', '\1%0\2')
+  if n == 0 then return s end
+  s = s:gsub('\2\1', ''):gsub('\1', string.format('{\\fn%s\\fs%d}', K.font, r(px * K.fs)))
+  return (s:gsub('\2', string.format('{\\fn%s\\fs%d}', mono, r(px * FSK_MONO))))
+end
+
 -- end of the character that starts at i (a lead byte and the continuation bytes after it)
 local function char_end(s, i, n)
   local j = i + 1
@@ -104,27 +154,45 @@ local function char_end(s, i, n)
   return j - 1
 end
 -- width factor of the character s[i..j] whose first byte is b
-local function char_k(s, i, j, b, mono)
-  if j - i >= 2 then -- CJK / wide; the em dash is narrower
-    if j - i == 2 and b == 226 and byte(s, i + 1) == 128 and byte(s, i + 2) == 148 then return 0.62 end
-    return 1.0
+local function char_k(s, i, j, b, mono, F)
+  if j - i >= 2 then -- CJK / wide; dashes, quotes and dots are narrower
+    local c = byte(s, i + 1)
+    if j - i == 2 and b == 226 and c == 128 then
+      local d = byte(s, i + 2)
+      return d == 148 and (F == PLAIN and 0.62 or 1.0) or mono and 0.6 or d == 166 and 0.9 or 0.48
+    end
+    return b == 227 and c >= 129 and c <= 131 and F.kana or F.wide
   end
   if mono then return 0.6 end
-  return ASCII_K[b] or 0.47
+  if b < 128 then return F.letters[b] end
+  if F.cyrillic and (b == 208 or b == 209) then
+    return (F.cyrillic[b == 208 and byte(s, j) - 143 or byte(s, j) - 79] or 54) / 100
+  end
+  return F.two
 end
 
-function K.text_w(s, px, mono)
-  local w, i, n = 0, 1, #s
+-- brand: in Chakra Petch, whatever the language is
+function K.text_w(s, px, mono, brand)
+  local w, i, n, F = 0, 1, #s, brand and PLAIN or FONT
   while i <= n do
     local b = byte(s, i)
     if b <= 127 or (b >= 194 and b <= 244) then
       local j = char_end(s, i, n)
-      w = w + px * char_k(s, i, j, b, mono)
+      w = w + px * char_k(s, i, j, b, mono, F)
       i = j + 1
     else
       i = i + 1 -- a stray byte has no width
     end
   end
+  return w
+end
+
+-- the same in the font of another language, or in the present one where that has no other
+function K.text_w_in(lang, s, px)
+  local keep = FONT
+  FONT = FONTS[lang] or FONT
+  local w = K.text_w(s, px)
+  FONT = keep
   return w
 end
 
@@ -136,7 +204,7 @@ function K.fit(s, maxw, px, mono)
     local b = byte(s, i)
     if b <= 127 or (b >= 194 and b <= 244) then
       local j = char_end(s, i, n)
-      w = w + px * char_k(s, i, j, b, mono)
+      w = w + px * char_k(s, i, j, b, mono, FONT)
       if w + px > maxw then break end
       if acc then acc[#acc + 1] = s:sub(i, j) else keep = j end
       i = j + 1
@@ -146,6 +214,77 @@ function K.fit(s, maxw, px, mono)
     end
   end
   return (acc and table.concat(acc) or s:sub(1, keep)) .. '…'
+end
+
+-- How many characters, for texts whose letters are spaced out (\fsp adds to each).
+function K.len(s) return select(2, s:gsub('[%z\1-\127\194-\244]', '')) end
+-- Capitals, also with an accent and in Russian. (ß has none.)
+function K.upper(s)
+  s = s:upper():gsub('\195([\160-\182\184-\190])', function(c) return '\195' .. string.char(byte(c) - 32) end)
+  return (s:gsub('([\208\209])([\128-\191])', function(a, c)
+    local n = byte(c)
+    if a == '\208' then return n >= 176 and '\208' .. string.char(n - 32) or nil end
+    return n < 144 and '\208' .. string.char(n + 32) or n == 145 and '\208\129' or nil
+  end))
+end
+
+-- Greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over.
+-- Chinese and Japanese have no spaces: a line may end after any of their characters, but none starts
+-- with a closing sign and none ends with an opening one.
+local CHAR = '[%z\1-\127\194-\244][\128-\191]*'
+local CLOSING, OPENING = {}, {}
+for ch in ('、。，．・：；！？）」』】〉》”’…ー々ぁぃぅぇぉっゃゅょァィゥェォッャュョ,.:;!?)%'):gmatch(CHAR) do CLOSING[ch] = true end
+for ch in ('（「『【〈《“‘('):gmatch(CHAR) do OPENING[ch] = true end
+function K.lines(text, maxw, px, n, mono)
+  local lines, cur = {}, ''
+  local function push()
+    if #lines == n - 1 then
+      lines[n] = K.fit(cur .. '…', maxw, px, mono)
+      return false
+    end
+    lines[#lines + 1], cur = cur, ''
+    return true
+  end
+  -- what isn't parted, and whether a space stood before it
+  local parts = {}
+  for word in text:gmatch('%S+') do
+    if not word:find('[\227-\233]') then
+      parts[#parts + 1] = { word, true }
+    else
+      local space, last, wide = true, nil, false
+      for ch in word:gmatch(CHAR) do
+        local b = byte(ch)
+        local w = b >= 227 and b <= 233
+        if not space and (CLOSING[ch] or OPENING[last] or not (w or wide)) then
+          parts[#parts][1] = parts[#parts][1] .. ch
+        else
+          parts[#parts + 1] = { ch, space }
+        end
+        space, last, wide = false, ch, w or CLOSING[ch] and #ch == 3
+      end
+    end
+  end
+  for _, p in ipairs(parts) do
+    local word = p[1]
+    local candidate = cur == '' and word or cur .. (p[2] and ' ' or '') .. word
+    if K.text_w(candidate, px, mono) <= maxw then
+      cur = candidate
+    else
+      if cur ~= '' and not push() then return lines end
+      -- machine-generated labels may have no place to part them at all
+      local used = 0
+      for ch in word:gmatch(CHAR) do
+        local width = K.text_w(ch, px, mono)
+        if cur ~= '' and used + width > maxw then
+          if not push() then return lines end
+          used = 0
+        end
+        cur, used = cur .. ch, used + width
+      end
+    end
+  end
+  lines[#lines + 1] = K.fit(cur, maxw, px, mono)
+  return lines
 end
 
 -- path builders (absolute px)
@@ -250,8 +389,6 @@ function K.thumb(kind, cx, cy, rad)
   return K.circle(cx, cy, rad), K.circle(cx, cy, rad * 0.3)
 end
 
-local FSK_UI, FSK_MONO = 1.6, 1.2
-
 local Ctx = {}
 Ctx.__index = Ctx
 
@@ -268,13 +405,16 @@ function Ctx:stroke(cmds, color, width, alpha, extra)
   self.out[#self.out + 1] = string.format('{\\an7\\pos(0,0)\\bord%.2f\\shad0\\1a&HFF&\\3c&H%s&\\3a&H%s&%s\\p3}%s{\\p0}',
     width / 2, color, A(alpha), extra or '', cmds)
 end
--- o: size (css px), mono, weight, color, alpha, an, extra, raw
+-- o: size (css px), mono, weight, color, alpha, an, extra, raw, brand (Chakra Petch in every language)
 function Ctx:txt(x, y, s, o)
   o = o or {}
   local px = (o.size or 14) * self.s
+  s = o.raw and s or K.esc(s)
+  if o.mono and not o.brand then s = K.mono_mix(s, self.mono, px) end
   self.out[#self.out + 1] = string.format('{\\an%d\\pos(%d,%d)\\bord0\\shad0\\fn%s\\fs%d\\b%d\\1c&H%s&\\1a&H%s&\\q2%s}%s',
-    o.an or 4, r(x), r(y), o.mono and self.mono or self.ui, r(px * (o.mono and FSK_MONO or FSK_UI)), o.weight or 400,
-    o.color or self.T.ink, A(o.alpha), o.extra or '', o.raw and s or K.esc(s))
+    o.an or 4, r(x), r(y), o.mono and self.mono or not o.brand and K.font or self.ui,
+    r(px * (o.mono and FSK_MONO or o.brand and FSK_UI or K.fs)), o.weight or 400,
+    o.color or self.T.ink, A(o.alpha), o.extra or '', s)
 end
 function Ctx:zone(id, x, y, w, h, data) self.zones[#self.zones + 1] = { id = id, x = x, y = y, w = w, h = h, data = data } end
 
@@ -381,6 +521,7 @@ function Layer:text(x, y, str, o)
   local px, py = self.pt(x, y)
   o.size = o.size * self.k / self.ctx.s
   o.alpha = self.a
+  o.brand = true
   self.ctx:txt(px + self.dx, py + self.dy, str, o)
 end
 
@@ -639,12 +780,12 @@ function Ctx:intro_name(t, name, x, y, size, t0)
       local jx = (noise(i, math.floor(t * 30)) - 0.5) * jit
       if settle < 1 then
         local sp = (1 - settle) * 6 * s
-        self:txt(cx + jx - sp, y, ch, { size = size, weight = 600, an = 1, color = T.signal, alpha = 120 + settle * 135 })
-        self:txt(cx + jx + sp, y, ch, { size = size, weight = 600, an = 1, color = T.accent, alpha = 120 + settle * 135 })
+        self:txt(cx + jx - sp, y, ch, { size = size, weight = 600, an = 1, brand = true, color = T.signal, alpha = 120 + settle * 135 })
+        self:txt(cx + jx + sp, y, ch, { size = size, weight = 600, an = 1, brand = true, color = T.accent, alpha = 120 + settle * 135 })
       end
-      self:txt(cx + jx, y, ch, { size = size, weight = 600, an = 1, alpha = 255 - a * 255 })
+      self:txt(cx + jx, y, ch, { size = size, weight = 600, an = 1, brand = true, alpha = 255 - a * 255 })
     end
-    cx = cx + K.text_w(ch, px) * 1.02
+    cx = cx + K.text_w(ch, px, false, true) * 1.02
   end
 end
 
@@ -679,11 +820,11 @@ function Ctx:intro_hud(t, w, h, u, top_label, bottom_label)
   local px = 11 * u / self.s
   local s1, typing1 = typed(top_label, 0.45)
   if s1 ~= '' then
-    self:txt(m + 14 * u, m + 22 * u, s1 .. (typing1 and '▌' or ''), { size = px, mono = true, weight = 500, color = T.muted, an = 4 })
+    self:txt(m + 14 * u, m + 22 * u, s1 .. (typing1 and '▌' or ''), { size = px, mono = true, brand = true, weight = 500, color = T.muted, an = 4 })
   end
   local s2, typing2 = typed(bottom_label, 0.7)
   if s2 ~= '' then
-    self:txt(w - m - 14 * u, h - m - 22 * u, s2 .. (typing2 and '▌' or ''), { size = px, mono = true, weight = 500, color = T.muted, an = 6 })
+    self:txt(w - m - 14 * u, h - m - 22 * u, s2 .. (typing2 and '▌' or ''), { size = px, mono = true, brand = true, weight = 500, color = T.muted, an = 6 })
   end
 end
 

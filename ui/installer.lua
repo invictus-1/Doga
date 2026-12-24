@@ -23,6 +23,8 @@ local OPT = {
 }
 package.path = OPT.uidir .. '/?.lua;' .. package.path
 local K = require 'kit'
+require 'words' -- tr: what is said, in Windows' language
+K.words.speak(OPT.uidir, mp.get_opt('doga-lang') or 'en')
 
 -- Setup wears the theme Dōga is already set to (Nightshade on a first install).
 local function read_theme()
@@ -69,6 +71,9 @@ end
 ---------------------------------------------------------------------------
 -- pieces
 ---------------------------------------------------------------------------
+-- how wide a button is: w (css px), or more where its label needs it in this language
+local function wide(label, w) return math.max(w * st.s, K.text_w(label, 15 * st.s) + 32 * st.s) end
+
 local function button(ctx, id, x, y, w, h, label, primary, alpha)
   local s = ctx.s
   local hov = hovering(id)
@@ -83,19 +88,22 @@ local function button(ctx, id, x, y, w, h, label, primary, alpha)
   ctx:zone(id, x, y, w, h)
 end
 
+-- The caption stands behind the label, or under it where both are too long for one line.
 local function checkbox(ctx, id, x, y, on, label, caption, alpha)
   local s = ctx.s
   local hov = hovering(id)
-  local w = 560 * s
-  if hov then ctx:fill(K.rect(x - 10 * s, y - 6 * s, w, 40 * s), T.surface1, alpha) end
+  local lw = 28 * s + K.text_w(label, 14 * s)
+  local under = caption and lw + 12 * s + K.text_w(caption, 12 * s) > st.w - x - 40 * s
+  local w = math.max(560 * s, math.min(st.w - x - 20 * s, lw + (caption and not under and 12 * s + K.text_w(caption, 12 * s) or 0) + 30 * s))
+  if hov then ctx:fill(K.rect(x - 10 * s, y - 6 * s, w, 39 * s), T.surface1, alpha) end
   local cy = y + 14 * s
   if on then ctx:fill(K.diamond(x + 8 * s, cy, 6.5 * s), T.accent, alpha)
   else ctx:stroke(K.diamond(x + 8 * s, cy, 6 * s), hov and T.muted or T.lineStrong, 1.5 * s, alpha) end
-  ctx:txt(x + 28 * s, cy, label, { size = 14, alpha = alpha })
+  ctx:txt(x + 28 * s, under and cy - 7 * s or cy, label, { size = 14, alpha = alpha })
   if caption then
-    ctx:txt(x + 28 * s + K.text_w(label, 14 * s) + 12 * s, cy + 1 * s, caption, { size = 12, color = T.muted, alpha = alpha })
+    ctx:txt(under and x + 28 * s or x + lw + 12 * s, under and cy + 9 * s or cy + 1 * s, caption, { size = 12, color = T.muted, alpha = alpha })
   end
-  ctx:zone(id, x - 10 * s, y - 6 * s, w, 40 * s)
+  ctx:zone(id, x - 10 * s, y - 6 * s, w, 39 * s)
 end
 
 ---------------------------------------------------------------------------
@@ -117,8 +125,8 @@ local function render()
   local x0 = 48 * s
   ctx:intro_name(t, 'Dōga', x0, 118 * s, 56, 0.3)
   local a_head = 255 - K.span(t, 0.8, 1.1) * 255
-  ctx:txt(x0, 152 * s, 'Plays the file exactly as it was made.', { size = 14, color = T.muted, alpha = a_head })
-  local tag = 'v' .. OPT.version .. (OPT.existing and '  ·  update' or '') .. (OPT.dry and '  ·  dry run' or '')
+  ctx:txt(x0, 152 * s, tr('Plays the file exactly as it was made.'), { size = 14, color = T.muted, alpha = a_head })
+  local tag = 'v' .. OPT.version .. (OPT.existing and '  ·  ' .. tr('update||setup brings a newer Dōga') or '') .. (OPT.dry and '  ·  dry run' or '')
   ctx:txt(x0, 178 * s, tag, { size = 11, mono = true, color = OPT.dry and T.signal or T.faint, alpha = a_head })
 
   -- each screen fades and rises in
@@ -126,28 +134,41 @@ local function render()
   local a = 255 - K.out_cubic(enter) * 255
   local rise = (1 - K.out_cubic(enter)) * 10 * s
   local y0 = 270 * s + rise
-  local bx, by, bwid, bh = W - 48 * s - 168 * s, H - 48 * s - 44 * s, 168 * s, 44 * s
+  local by, bh = H - 48 * s - 44 * s, 44 * s
+  -- the two buttons at the bottom right; returns where they start
+  local function buttons(id, label, id2, label2)
+    local w, w2 = wide(label, 168), wide(label2, 100)
+    local bx = W - 48 * s - w
+    button(ctx, id, bx, by, w, bh, label, true, a)
+    button(ctx, id2, bx - 12 * s - w2, by, w2, bh, label2, false, a)
+    return bx - 12 * s - w2
+  end
+  -- a text over as many lines as it needs; (x, y) is the middle of its first line, or of its last (up)
+  local function lines(x, y, text, w, size, color, up)
+    local all = K.lines(text, w, size * s, 5)
+    for i, l in ipairs(all) do ctx:txt(x, y + (i - (up and #all or 1)) * size * 1.35 * s, l, { size = size, color = color, alpha = a }) end
+    return #all
+  end
 
   if st.screen == 'welcome' then
-    ctx:txt(x0, y0, 'INSTALL TO', { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5', alpha = a })
+    ctx:txt(x0, y0, K.upper(tr('Install to||folder')), { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5', alpha = a })
     local fy, fw, fh = y0 + 16 * s, math.min(W - x0 - 48 * s, 640 * s), 42 * s
     ctx:fill(K.cut(x0, fy, fw, fh, 6 * s), T.surface1, a)
     ctx:stroke(K.cut(x0, fy, fw, fh, 6 * s), hovering('browse') and T.lineStrong or T.line, 1 * s, a)
-    ctx:txt(x0 + 14 * s, fy + fh / 2, K.fit((st.dir:gsub('/', '\\')), fw - 120 * s, 13 * s, true), { size = 13, mono = true, alpha = a })
-    ctx:txt(x0 + fw - 16 * s, fy + fh / 2, 'Change', { size = 13, weight = 600, an = 6, color = hovering('browse') and T.accentBright or T.accent, alpha = a })
+    ctx:txt(x0 + 14 * s, fy + fh / 2, K.fit((st.dir:gsub('/', '\\')), fw - 54 * s - K.text_w(tr('Change'), 13 * s), 13 * s, true), { size = 13, mono = true, alpha = a })
+    ctx:txt(x0 + fw - 16 * s, fy + fh / 2, tr('Change'), { size = 13, weight = 600, an = 6, color = hovering('browse') and T.accentBright or T.accent, alpha = a })
     ctx:zone('browse', x0, fy, fw, fh)
 
     local oy = fy + fh + 24 * s
-    checkbox(ctx, 'opt-desktop', x0 + 10 * s, oy, st.desktop, 'Desktop shortcut', nil, a)
-    checkbox(ctx, 'opt-assoc', x0 + 10 * s, oy + 39 * s, st.assoc, 'Open video files with Dōga', 'you confirm it in Default apps', a)
-    checkbox(ctx, 'opt-thumbs', x0 + 10 * s, oy + 78 * s, st.thumbs, 'Pictures of videos in Explorer', 'for kinds Windows shows none for, like .flv', a)
+    checkbox(ctx, 'opt-desktop', x0 + 10 * s, oy, st.desktop, tr('Desktop shortcut'), nil, a)
+    checkbox(ctx, 'opt-assoc', x0 + 10 * s, oy + 39 * s, st.assoc, tr('Open video files with Dōga'), tr('you confirm it in Default apps'), a)
+    checkbox(ctx, 'opt-thumbs', x0 + 10 * s, oy + 78 * s, st.thumbs, tr('Pictures of videos in Explorer'), tr('for kinds Windows shows none for, like .flv'), a)
 
-    ctx:txt(x0, by + bh / 2, 'Just for you · no admin rights · Start menu shortcut included', { size = 12, color = T.faint, alpha = a })
-    button(ctx, 'install', bx, by, bwid, bh, OPT.existing and 'Update' or 'Install', true, a)
-    button(ctx, 'cancel', bx - 112 * s, by, 100 * s, bh, 'Cancel', false, a)
+    local left = buttons('install', OPT.existing and tr('Update') or tr('Install'), 'cancel', tr('Cancel'))
+    lines(x0, by + bh - 14 * s, tr('Just for you · no admin rights · Start menu shortcut included'), left - x0 - 12 * s, 12, T.faint, true)
 
   elseif st.screen == 'installing' then
-    ctx:txt(x0, y0 + 10 * s, OPT.existing and 'Updating' or 'Installing', { size = 22, weight = 600, alpha = a })
+    ctx:txt(x0, y0 + 10 * s, OPT.existing and tr('Updating') or tr('Installing'), { size = 22, weight = 600, alpha = a })
     local px, pw, py = x0, W - x0 * 2, y0 + 64 * s
     local th = 6 * s
     ctx:fill(K.rect(px, py, pw, th), T.line, a)
@@ -161,37 +182,39 @@ local function render()
     ctx:fill(K.rect(px + fw - 1 * s, py - 10 * s, 2 * s, th + 20 * s), T.signal, a)
     ctx:thumb(px + fw, py + th / 2, 8 * s, T.accentBright, a)
     ctx:txt(px, py + 36 * s, st.label, { size = 14, color = T.muted, alpha = a })
-    ctx:txt(px + pw, py + 36 * s, string.format('%3d%%', math.floor(st.shown * 100 + 0.5)), { size = 15, mono = true, weight = 600, an = 6, color = T.accentBright, alpha = a })
+    ctx:txt(px + pw, py + 36 * s, tr('{n}%', { n = math.floor(st.shown * 100 + 0.5) }), { size = 15, mono = true, weight = 600, an = 6, color = T.accentBright, alpha = a })
 
   elseif st.screen == 'done' then
     ctx:fill(K.cut(x0, y0, 44 * s, 44 * s, 8 * s), T.accent, a)
     ctx:icon('check', x0 + 10 * s, y0 + 10 * s, 24 * s, T.onAccent, a)
-    ctx:txt(x0 + 64 * s, y0 + 12 * s, OPT.existing and 'Dōga is up to date.' or 'Dōga is installed.', { size = 22, weight = 600, alpha = a })
-    local where = 'Find it in the Start menu' .. (st.desktop and ' and on your desktop.' or '.')
+    ctx:txt(x0 + 64 * s, y0 + 12 * s, OPT.existing and tr('Dōga is up to date.') or tr('Dōga is installed.'), { size = 22, weight = 600, alpha = a })
+    local where = st.desktop and tr('Find it in the Start menu and on your desktop.') or tr('Find it in the Start menu.')
     ctx:txt(x0 + 64 * s, y0 + 36 * s, where, { size = 14, color = T.muted, alpha = a })
     local ly = y0 + 92 * s
     if OPT.auto then
-      if OPT.open then ctx:txt(x0 + 64 * s, ly - 10 * s, 'Reopening Dōga…', { size = 14, color = T.accentBright, alpha = a }) end
+      if OPT.open then ctx:txt(x0 + 64 * s, ly - 10 * s, tr('Reopening Dōga…'), { size = 14, color = T.accentBright, alpha = a }) end
     elseif st.assoc then
-      ctx:fill(K.cut(x0, ly, math.min(W - x0 * 2, 640 * s), 64 * s, 6 * s), T.surface1, a)
-      ctx:icon('info', x0 + 16 * s, ly + 20 * s, 24 * s, T.signal, a)
-      ctx:txt(x0 + 52 * s, ly + 22 * s, 'One more step to open videos with Dōga', { size = 14, weight = 600, alpha = a })
-      ctx:txt(x0 + 52 * s, ly + 44 * s, 'Windows asks you to pick the default player yourself.', { size = 12, color = T.muted, alpha = a })
-      local ow = 168 * s
-      local obx = x0 + math.min(W - x0 * 2, 640 * s) - ow - 12 * s
-      button(ctx, 'defaults', obx, ly + 12 * s, ow, 40 * s, 'Open Default apps', false, a)
+      local label = tr('Open Default apps')
+      local cw, ow = math.min(W - x0 * 2, 700 * s), wide(label, 168)
+      local tw = cw - 52 * s - ow - 28 * s
+      local head = K.lines(tr('One more step to open videos with Dōga'), tw, 14 * s, 2)
+      local why = K.lines(tr('Windows asks you to pick the default player yourself.'), tw, 12 * s, 3)
+      local ch = (28 + 20 * #head + 16 * #why) * s
+      ctx:fill(K.cut(x0, ly, cw, ch, 6 * s), T.surface1, a)
+      ctx:icon('info', x0 + 16 * s, ly + ch / 2 - 12 * s, 24 * s, T.signal, a)
+      for i, l in ipairs(head) do ctx:txt(x0 + 52 * s, ly + (3 + 20 * i) * s, l, { size = 14, weight = 600, alpha = a }) end
+      for i, l in ipairs(why) do ctx:txt(x0 + 52 * s, ly + (8 + 20 * #head + 16 * i) * s, l, { size = 12, color = T.muted, alpha = a }) end
+      button(ctx, 'defaults', x0 + cw - ow - 12 * s, ly + ch / 2 - 20 * s, ow, 40 * s, label, false, a)
     end
     if OPT.dry then
       ctx:txt(x0, by + bh / 2, 'Dry run: files were copied; shortcuts and registry were skipped.', { size = 12, color = T.signal, alpha = a })
     end
-    button(ctx, 'launch', bx, by, bwid, bh, 'Launch Dōga', true, a)
-    button(ctx, 'close', bx - 112 * s, by, 100 * s, bh, 'Close', false, a)
+    buttons('launch', tr('Launch Dōga'), 'close', tr('Close'))
 
   elseif st.screen == 'error' then
-    ctx:txt(x0, y0 + 10 * s, 'Setup couldn’t finish', { size = 22, weight = 600, color = T.danger, alpha = a })
-    ctx:txt(x0, y0 + 46 * s, K.fit(st.err or '', W - x0 * 2, 14 * s), { size = 14, color = T.muted, alpha = a })
-    button(ctx, 'retry', bx, by, bwid, bh, 'Try again', true, a)
-    button(ctx, 'close', bx - 112 * s, by, 100 * s, bh, 'Close', false, a)
+    ctx:txt(x0, y0 + 10 * s, tr('Setup couldn’t finish'), { size = 22, weight = 600, color = T.danger, alpha = a })
+    lines(x0, y0 + 46 * s, st.err or '', W - x0 * 2, 14, T.muted)
+    buttons('retry', tr('Try again'), 'close', tr('Close'))
   end
 
   ctx:intro_scan(t, W, H)
@@ -230,7 +253,7 @@ end)
 -- input
 ---------------------------------------------------------------------------
 start_install = function()
-  st.target, st.shown, st.label, st.done_at, st.final = 0, 0, 'Preparing', nil, nil
+  st.target, st.shown, st.label, st.done_at, st.final = 0, 0, tr('Preparing'), nil, nil
   go('installing')
   mp.commandv('script-message-to', 'main', 'setup-install', st.dir, st.desktop and '1' or '0', st.assoc and '1' or '0', st.thumbs and '1' or '0')
 end
@@ -295,7 +318,7 @@ end)
 mp.register_script_message('setup-dir', function(d) st.dir = d; render() end)
 mp.register_script_message('setup-progress', function(f, label)
   st.target = math.max(st.target, tonumber(f) or 0)
-  if label and label ~= 'Done' then st.label = label end
+  if label and label ~= '' then st.label = label end
 end)
 mp.register_script_message('setup-done', function(state, m)
   if state == 'ok' then

@@ -20,10 +20,12 @@ local OPT = {
   explorer = mp.get_opt('doga-explorer') or 'none', -- pictures of videos in Explorer: on, off, or none to switch
   ended = mp.get_opt('doga-ended') == 'yes', -- the last run ended without closing
   android = mp.get_opt('doga-platform') == 'android',
+  syslang = mp.get_opt('doga-syslang') or 'en', -- the language of Windows or the phone
   scale = tonumber(mp.get_opt('doga-scale') or ''), -- Android: the screen's density (mpv can't see it there)
 }
 package.path = OPT.uidir .. '/?.lua;' .. package.path
 local K = require 'kit'
+require 'words' -- tr, trn and phrase, and K.words: what is said in which language
 local SCRIPT_T0 = mp.get_time()
 
 ---------------------------------------------------------------------------
@@ -130,6 +132,7 @@ local cfg = {
   click_two = 'pause',
   click_mid = 'none',
   lib = {},               -- Library: sort, what is shown, closed folders (see "Library and Directories")
+  lang = '',              -- the language Dōga speaks, as in K.words.NAMES; '' = the one of Windows or the phone
   keys = {},              -- hotkey overrides: action id → key ('' = unassigned)
 }
 
@@ -142,7 +145,7 @@ local function save_settings()
     volume_mode = cfg.volume_mode, audio_device = cfg.audio_device, keys = cfg.keys,
     audio_delay = cfg.audio_delay, display = cfg.display, placement = st.placement,
     series_tracks = cfg.series_tracks, ontop = cfg.ontop, recents = cfg.recents,
-    web_streams = cfg.web_streams, cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
+    lang = cfg.lang, web_streams = cfg.web_streams, cw_backup = cfg.cw_backup, cw_sort = cfg.cw_sort, lib = cfg.lib,
     click_one = cfg.click_one, click_two = cfg.click_two, click_mid = cfg.click_mid,
   })
 end
@@ -204,13 +207,17 @@ local function kctx() return K.new({ out = out, s = st.s, T = T, theme = TH, ui 
 
 -- CSS px → ASS \fs (libass sizes by full line height)
 -- (measured: Chakra Petch needs ~1.6, JetBrains Mono ~1.2 to match CSS px)
+-- (another language's font has its own: K.fs). font, fs: a word of another language; brand: Dōga's name
 local FSK_UI, FSK_MONO = 1.6, 1.2
 local function txt(x, y, s, o)
   o = o or {}
   local px = (o.size or 14) * st.s
+  s = o.raw and s or esc(s)
+  if o.mono then s = K.mono_mix(s, OPT.mono, px) end
   out[#out + 1] = string.format('{\\an%d\\pos(%d,%d)\\bord0\\shad0\\fn%s\\fs%d\\b%d\\1c&H%s&\\1a&H%s&\\q2%s}%s',
-    o.an or 4, r(x), r(y), o.mono and OPT.mono or OPT.ui, r(px * (o.mono and FSK_MONO or FSK_UI)), o.weight or 400,
-    o.color or T.ink, A(o.alpha), o.extra or '', o.raw and s or esc(s))
+    o.an or 4, r(x), r(y), o.mono and OPT.mono or o.font or not o.brand and K.font or OPT.ui,
+    r(px * (o.mono and FSK_MONO or o.fs or o.brand and FSK_UI or K.fs)), o.weight or 400,
+    o.color or T.ink, A(o.alpha), o.extra or '', s)
 end
 
 -- Icons on a 24 grid: 'f' filled polygon, 's' open stroke, 'c' closed stroke.
@@ -262,38 +269,40 @@ end
 ---------------------------------------------------------------------------
 -- Tracks
 ---------------------------------------------------------------------------
-local LANGS = { jpn = 'Japanese', ja = 'Japanese', jp = 'Japanese', eng = 'English', en = 'English', spa = 'Spanish', es = 'Spanish',
-  fre = 'French', fra = 'French', fr = 'French', ger = 'German', deu = 'German', de = 'German', ita = 'Italian', it = 'Italian',
-  por = 'Portuguese', pt = 'Portuguese', rus = 'Russian', ru = 'Russian', chi = 'Chinese', zho = 'Chinese', zh = 'Chinese',
-  kor = 'Korean', ko = 'Korean', ara = 'Arabic', ar = 'Arabic', hin = 'Hindi', tha = 'Thai', vie = 'Vietnamese',
-  ind = 'Indonesian', may = 'Malay', msa = 'Malay', pol = 'Polish', tur = 'Turkish', nld = 'Dutch', dut = 'Dutch',
-  swe = 'Swedish', nor = 'Norwegian', dan = 'Danish', fin = 'Finnish', und = nil }
+local LANGS = { jpn = phrase('Japanese'), ja = 'Japanese', jp = 'Japanese', eng = phrase('English'), en = 'English', spa = phrase('Spanish'), es = 'Spanish',
+  fre = phrase('French'), fra = 'French', fr = 'French', ger = phrase('German'), deu = 'German', de = 'German', ita = phrase('Italian'), it = 'Italian',
+  por = phrase('Portuguese'), pt = 'Portuguese', rus = phrase('Russian'), ru = 'Russian', chi = phrase('Chinese'), zho = 'Chinese', zh = 'Chinese',
+  kor = phrase('Korean'), ko = 'Korean', ara = phrase('Arabic'), ar = 'Arabic', hin = phrase('Hindi'), tha = phrase('Thai'), vie = phrase('Vietnamese'),
+  ind = phrase('Indonesian'), may = phrase('Malay'), msa = 'Malay', pol = phrase('Polish'), tur = phrase('Turkish'), nld = phrase('Dutch'), dut = 'Dutch',
+  swe = phrase('Swedish'), nor = phrase('Norwegian'), dan = phrase('Danish'), fin = phrase('Finnish'), und = nil }
 local CODECS = { flac = 'FLAC', aac = 'AAC', ac3 = 'AC-3', eac3 = 'E-AC-3', truehd = 'TrueHD', dts = 'DTS', opus = 'Opus',
   vorbis = 'Vorbis', mp3 = 'MP3', alac = 'ALAC', pcm_s16le = 'PCM', pcm_s24le = 'PCM', pcm_bluray = 'PCM',
   ass = 'ASS', ssa = 'SSA', subrip = 'SRT', webvtt = 'VTT', hdmv_pgs_subtitle = 'PGS', dvd_subtitle = 'VobSub',
-  mov_text = 'Text', dvb_subtitle = 'DVB', text = 'Text' }
+  mov_text = phrase('Text||kind of subtitles'), dvb_subtitle = 'DVB', text = 'Text||kind of subtitles' }
 local CHANNELS = { [1] = '1.0', [2] = '2.0', [3] = '2.1', [6] = '5.1', [7] = '6.1', [8] = '7.1' }
 
-local function lang_name(l) if not l or l == '' then return nil end return LANGS[l:lower()] or l:upper() end
+local function lang_name(l) if not l or l == '' then return nil end return LANGS[l:lower()] and tr(LANGS[l:lower()]) or l:upper() end
 local function track_name(t)
   local l, title = lang_name(t.lang), t.title
   if title == '' then title = nil end
-  if l and title and title:lower() ~= l:lower() then return l .. ' — ' .. title end
-  return l or title or ((t.type == 'sub' and 'Subtitles ' or 'Audio ') .. t.id)
+  -- a title that only names the language, in English or in the one Dōga speaks, is said once
+  local plain = l and title and title:lower()
+  if plain and plain ~= l:lower() and plain ~= (LANGS[t.lang:lower()] or ''):lower() then return l .. ' — ' .. title end
+  return l or title or tr(t.type == 'sub' and phrase('Subtitles {n}') or phrase('Audio {n}'), { n = t.id })
 end
 local function track_meta(t)
   local p = {}
-  local c = t.codec and (CODECS[t.codec] or t.codec:upper())
+  local c = t.codec and (CODECS[t.codec] and tr(CODECS[t.codec]) or t.codec:upper())
   if c then p[#p + 1] = c end
   if t.type == 'audio' then
     local ch = t['demux-channel-count']
     if ch then p[#p + 1] = CHANNELS[ch] or (ch .. 'ch') end
-    if t['demux-samplerate'] then p[#p + 1] = string.format('%g kHz', t['demux-samplerate'] / 1000) end
+    if t['demux-samplerate'] then p[#p + 1] = K.words.num(string.format('%g', t['demux-samplerate'] / 1000)) .. ' kHz' end
   else
-    if t.codec == 'ass' or t.codec == 'ssa' then p[#p + 1] = 'styled' elseif t.image then p[#p + 1] = 'image' end
-    if t.forced then p[#p + 1] = 'forced' end
+    if t.codec == 'ass' or t.codec == 'ssa' then p[#p + 1] = tr('styled||subtitles') elseif t.image then p[#p + 1] = tr('image||subtitles') end
+    if t.forced then p[#p + 1] = tr('forced||subtitles') end
   end
-  if t.external then p[#p + 1] = 'external' end
+  if t.external then p[#p + 1] = tr('external||a track in a file of its own') end
   return table.concat(p, ' · ')
 end
 local function tracks_of(kind)
@@ -305,9 +314,9 @@ local function selected(kind)
   for _, t in ipairs(st.tracks) do if t.type == kind and t.selected then return t end end
 end
 local function chip_label(kind)
-  if kind == 'audio' and st.mix and not st.idle then return 'All tracks' end
+  if kind == 'audio' and st.mix and not st.idle then return tr('All tracks') end
   local t = selected(kind)
-  if not t then return kind == 'sub' and 'Off' or '—' end
+  if not t then return kind == 'sub' and tr('Off||subtitles') or '—' end
   local code = (t.lang and t.lang ~= '' and t.lang:sub(1, 3):upper()) or ((kind == 'audio' and 'A' or 'S') .. t.id)
   if kind == 'audio' then
     local ch = t['demux-channel-count']
@@ -340,18 +349,18 @@ local series_keep = function() return false end -- forward: remember a pick for 
 local function show_track_osd(kind, t)
   local function note(meta, kept)
     if not kept then return meta end
-    return (meta ~= '' and (meta .. ' · ') or '') .. 'whole series'
+    return (meta ~= '' and (meta .. ' · ') or '') .. tr('whole series')
   end
   if kind == 'audio' then
     if #tracks_of('audio') == 1 then
-      osd('audio', 'Audio', track_name(t), note(track_meta(t), false) .. ' · only track')
+      osd('audio', tr('Audio'), track_name(t), note(track_meta(t), false) .. ' · ' .. tr('only track'))
     else
-      osd('audio', 'Audio', track_name(t), note(track_meta(t), series_keep('audio', t)))
+      osd('audio', tr('Audio'), track_name(t), note(track_meta(t), series_keep('audio', t)))
     end
   elseif t then
-    osd('subs', 'Subtitles', track_name(t), note(track_meta(t), series_keep('sub', t)))
+    osd('subs', tr('Subtitles'), track_name(t), note(track_meta(t), series_keep('sub', t)))
   else
-    osd('subs', nil, 'Subtitles off', series_keep('sub', nil) and 'whole series' or nil, { off = true })
+    osd('subs', nil, tr('Subtitles off'), series_keep('sub', nil) and tr('whole series') or nil, { off = true })
   end
 end
 
@@ -360,7 +369,7 @@ local function cycle(kind, dir)
   local cur
   for i, t in ipairs(list) do if t.selected then cur = i end end
   if kind == 'audio' then
-    if #list == 0 then osd('audio', 'Audio', 'none in this file', nil, { off = true }); return end
+    if #list == 0 then osd('audio', tr('Audio'), tr('none in this file||tracks'), nil, { off = true }); return end
     if st.mix then -- every track is playing: step on from the one picked before
       cur = nil
       for i, t in ipairs(list) do if t.id == st.mix.prev then cur = i end end
@@ -369,7 +378,7 @@ local function cycle(kind, dir)
     pick_track('audio', list[n].id)
     show_track_osd('audio', list[n])
   else
-    if #list == 0 then osd('subs', 'Subtitles', 'none in this file', nil, { off = true }); return end
+    if #list == 0 then osd('subs', tr('Subtitles'), tr('none in this file||tracks'), nil, { off = true }); return end
     local total = #list + 1 -- the extra slot is Off
     local n = ((((cur or total) - 1 + dir) % total) + 1)
     if n == total then
@@ -418,7 +427,7 @@ do
     end
     st.mix = { path = mp.get_property('path'), vols = v, prev = prev or mp.get_property_number('current-tracks/audio/id') }
     apply()
-    if not quiet then osd('audio', 'Audio', 'All tracks together', #ids .. ' tracks') end
+    if not quiet then osd('audio', tr('Audio'), tr('All tracks together'), trn('{n} tracks', #ids)) end
   end
   function st.mix_off(quiet)
     local m = st.mix
@@ -732,7 +741,7 @@ local function chip(id, right_x, cy, icon_name, label, key)
   local hov = within(x, y, w, h) or st.menu == id
   fill(cut(x, y, w, h, 4 * s), hov and T.line or T.surface2)
   icon(icon_name, x + 8 * s, cy - 8 * s, 16 * s, T.muted)
-  txt(x + 28 * s, cy, label, { size = 12, weight = 600, color = label == 'Off' and T.muted or T.ink })
+  txt(x + 28 * s, cy, label, { size = 12, weight = 600, color = label == tr('Off||subtitles') and T.muted or T.ink })
   if kw > 0 then
     local kx = x + 28 * s + tw + 6 * s
     stroke(rect(kx, cy - 7 * s, kw, 14 * s), T.lineStrong, 1 * s)
@@ -984,8 +993,8 @@ end
 local function draw_menu(vw)
   local s = st.s
   local function head(name, id) return OPT.android and name or (name .. ' · ' .. hotkey_label(id)) end -- no keys on a phone
-  local cols = { { kind = 'audio', label = head('Audio', 'audio'), items = tracks_of('audio') },
-                 { kind = 'sub', label = head('Subtitles', 'sub'), items = tracks_of('sub') } }
+  local cols = { { kind = 'audio', label = head(tr('Audio'), 'audio'), items = tracks_of('audio') },
+                 { kind = 'sub', label = head(tr('Subtitles'), 'sub'), items = tracks_of('sub') } }
   table.insert(cols[2].items, 1, { off = true, id = 'no', type = 'sub', selected = not selected('sub') })
   -- Android without file access: .ass, .vtt and the like beside the video can't be seen at all
   if OPT.android and st.files == false then cols[2].items[#cols[2].items + 1] = { files = true } end
@@ -996,11 +1005,12 @@ local function draw_menu(vw)
     colw = math.min(360 * s, vw - 16 * s - pad * 2)
   end
   local names, tags = {}, {}
+  local tag = K.upper(tr('Default||the file marks this track so'))
   local function row_h(t)
     if t.files then return ROW_H * s end
     if not names[t] then
-      tags[t] = t.default and text_w('DEFAULT', 10 * s) + 16 * s or 0
-      names[t] = st.lines(t.off and 'Off' or track_name(t), colw - 52 * s - tags[t], 14 * s, 64)
+      tags[t] = t.default and text_w(tag, 10 * s) + 16 * s or 0
+      names[t] = st.lines(t.off and tr('Off||subtitles') or track_name(t), colw - 52 * s - tags[t], 14 * s, 64)
     end
     local base = (t.off or track_meta(t) == '') and 36 or ROW_H
     return (base + 18 * (#names[t] - 1)) * s
@@ -1029,18 +1039,18 @@ local function draw_menu(vw)
   zone('menu', px, py, pw, ph)
   for ci, c in ipairs(cols) do
     local cx = px + pad + (ci - 1) * (colw + gap)
-    txt(cx + 12 * s, py + pad + 7 * s, c.label:upper(), { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
+    txt(cx + 12 * s, py + pad + 7 * s, K.upper(c.label), { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
     local y = py + pad + 22 * s
     if #c.items == 0 then
-      txt(cx + 12 * s, y + 18 * s, 'None in this file', { size = 14, color = T.muted })
+      txt(cx + 12 * s, y + 18 * s, tr('None in this file||tracks'), { size = 14, color = T.muted })
     end
     for _, t in ipairs(c.items) do
       local rh = row_h(t)
       if t.files then
         if within(cx, y, colw, rh) then fill(rect(cx, y, colw, rh), T.surface2) end
         fill(rect(cx + 12 * s, y, colw - 24 * s, 1 * s), T.line)
-        txt(cx + 36 * s, y + 18 * s, fit('Subtitle files from other apps', colw - 48 * s, 14 * s), { size = 14, color = T.accentBright })
-        txt(cx + 36 * s, y + 35 * s, fit('.ass, .vtt and more · allow file access', colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
+        txt(cx + 36 * s, y + 18 * s, fit(tr('Subtitle files from other apps'), colw - 48 * s, 14 * s), { size = 14, color = T.accentBright })
+        txt(cx + 36 * s, y + 35 * s, fit(tr('.ass, .vtt and more · allow file access'), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
         zone('files-access', cx, y, colw, rh)
         y = y + rh
       else
@@ -1056,7 +1066,7 @@ local function draw_menu(vw)
       if tagw > 0 then
         local tx = cx + 36 * s + text_w(nm, 14 * s) + 8 * s
         stroke(rect(tx, my - 7 * s, tagw - 8 * s, 14 * s), T.lineStrong, 1 * s)
-        txt(tx + (tagw - 8 * s) / 2, my, 'DEFAULT', { size = 9, weight = 600, an = 5, color = T.muted })
+        txt(tx + (tagw - 8 * s) / 2, my, tag, { size = 9, weight = 600, an = 5, color = T.muted })
       end
       if not t.off and track_meta(t) ~= '' then
         txt(cx + 36 * s, y + (35 + 18 * (#names[t] - 1)) * s, fit(track_meta(t), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
@@ -1079,9 +1089,9 @@ local function draw_panel()
   -- head: the two tabs, the current one underlined
   local tab = st.tab or 'playlist'
   local tx = x0 + 16 * s
-  for _, tb in ipairs({ { 'playlist', 'PLAYLIST' }, { 'continue', 'CONTINUE WATCHING' } }) do
+  for _, tb in ipairs({ { 'playlist', K.upper(tr('Playlist')) }, { 'continue', K.upper(tr('Continue watching')) } }) do
     local on = tab == tb[1]
-    local tw = text_w(tb[2], 11 * s) + 1.5 * #tb[2]
+    local tw = text_w(tb[2], 11 * s) + 1.5 * K.len(tb[2])
     local hov = within(tx - 8 * s, y0, tw + 16 * s, TOP_H * s)
     txt(tx, y0 + 24 * s, tb[2], { size = 11, weight = 600, color = (on or hov) and T.ink or T.muted, extra = '\\fsp1.5' })
     if on then fill(rect(tx, y0 + TOP_H * s - 2 * s, tw, 2 * s), T.accent) end
@@ -1102,11 +1112,11 @@ local function draw_panel()
     line1, line2 = CW.footer()
   elseif st.series and st.series.name and st.series.matched and st.series.matched > 1 and st.series.matched == n
     and (not st.path or st.series.entries and st.series.entries[st.path]) then -- (else it's the series of a list before this one)
-    line1 = string.format('Auto · %d of %d videos in this folder', st.series.matched, st.series.total or st.series.matched)
-    line2 = 'Series: ' .. st.series.name
+    line1 = trn('Auto · {part} of {n} videos in this folder', st.series.total or st.series.matched, { part = st.series.matched })
+    line2 = tr('Series: {name}', { name = st.series.name })
   else
-    line1 = n == 1 and '1 video' or (n .. ' videos')
-    line2 = n > 0 and 'Drag to reorder' or (OPT.android and 'Open a file to start' or 'Open a file, or drop one here')
+    line1 = trn('{n} videos', n)
+    line2 = n > 0 and tr('Drag to reorder') or OPT.android and tr('Open a file to start') or tr('Open a file, or drop one here')
   end
   txt(x0 + 16 * s, fy + 18 * s, fit(line1, pw - 32 * s, 12 * s), { size = 12, color = T.muted })
   txt(x0 + 16 * s, fy + 37 * s, fit(line2, pw - 32 * s, 12 * s), { size = 12, color = T.ink })
@@ -1156,12 +1166,12 @@ local function draw_panel()
         txt(x0 + 64 * s, y + 18 * s, fit(title, pw - (seen and 108 or 80) * s, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = clip })
         local meta, part
         if cur then
-          meta = 'NOW · ' .. short_time(st.pos) .. (st.dur > 0 and (' / ' .. short_time(st.dur)) or '')
+          meta = K.upper(tr('Now||this video is playing')) .. ' · ' .. short_time(st.pos) .. (st.dur > 0 and (' / ' .. short_time(st.dur)) or '')
           part = st.dur > 0 and st.pos / st.dur or nil
         elseif seen then
-          meta = 'Watched'
+          meta = tr('Watched')
         elseif rec and rec.pos and rec.pos > 5 then
-          meta = 'Stopped at ' .. short_time(rec.pos)
+          meta = tr('Stopped at {time}', { time = short_time(rec.pos) })
           part = rec.dur and rec.dur > 0 and rec.pos / rec.dur or nil
         else
           meta = ((e.filename or ''):match('%.(%w+)$') or ''):upper()
@@ -1206,13 +1216,13 @@ end
 -- Files without chapters never show it.
 local SKIP_KINDS = {
   show = 8,
-  { label = 'Skip opening', pats = { '^op$', '^op[%s%d%-_:]', '^opening', '^intro', '^avant', 'opening$', 'オープニング' } },
-  { label = 'Skip ending', pats = { '^ed$', '^ed[%s%d%-_:]', '^ending', '^outro', '^credits', 'ending$', 'エンディング' } },
+  { label = phrase('Skip opening'), pats = { '^op$', '^op[%s%d%-_:]', '^opening', '^intro', '^avant', 'opening$', 'オープニング' } },
+  { label = phrase('Skip ending'), pats = { '^ed$', '^ed[%s%d%-_:]', '^ending', '^outro', '^credits', 'ending$', 'エンディング' } },
 }
 local function skip_label(title)
   local t = (title or ''):lower():gsub('^%s+', '')
   for _, k in ipairs(SKIP_KINDS) do
-    for _, p in ipairs(k.pats) do if t:find(p) then return k.label end end
+    for _, p in ipairs(k.pats) do if t:find(p) then return tr(k.label) end end
   end
 end
 
@@ -1267,8 +1277,8 @@ local function draw_resumed(vw, vis, now)
   local rs = st.resumed
   if not rs or now > rs.until_t or st.idle then return end
   local s = st.s
-  local lead = 'Resumed at ' .. short_time(rs.pos)
-  local action = 'Start over'
+  local lead = tr('Resumed at {time}', { time = short_time(rs.pos) })
+  local action = tr('Start over')
   local key = OPT.android and '' or hotkey_label('start-over') -- no keyboard on a phone
   local bw = text_w(lead, 14 * s) + text_w(action, 14 * s) + (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
   local bh = 44 * s
@@ -1293,7 +1303,7 @@ end
 function st.draw_ended(vis, now)
   if not st.ended_until or now > st.ended_until then return end
   local s = st.s
-  local lead, action = 'Dōga didn’t close properly last time', 'See Problems'
+  local lead, action = tr('Dōga didn’t close properly last time'), tr('See Problems')
   local w1, w2 = text_w(lead, 14 * s), text_w(action, 14 * s)
   if w1 + w2 + 76 * s > st.w then lead, action = fit(lead, st.w - 84 * s, 14 * s), '' end -- a narrow window
   w1, w2 = text_w(lead, 14 * s), action == '' and 0 or w2 + 16 * s
@@ -1313,48 +1323,21 @@ function st.draw_ended(vis, now)
   zone('ended', x, y, bw, bh)
 end
 
--- A file that couldn't be played: say which one and why, in plain words. Also the problem log's word.
+-- A file that couldn't be played: say which one and why, in plain words (a phrase, and what goes into
+-- it). Also the problem log's word.
 local function friendly_error(err)
   local e = (err or ''):lower()
-  if e:find('unrecognized') or e:find('format') then return 'This isn\'t a format Dōga can read, or the file is damaged.', 'format' end
-  if e:find('loading failed') or e:find('open') then return 'The file couldn\'t be opened. It may be missing, damaged or still downloading.', 'open' end
-  if e:find('no audio or video') or e:find('nothing to play') then return 'The file has no video or audio that can be played.', 'format' end
-  if e:find('denied') or e:find('permission') then return (OPT.android and 'Android' or 'Windows') .. ' didn\'t allow Dōga to read this file.', 'open' end
-  return 'Playback failed (' .. (err ~= '' and err or 'unknown error') .. ').'
+  if e:find('unrecognized') or e:find('format') then return phrase('This isn’t a format Dōga can read, or the file is damaged.'), 'format' end
+  if e:find('loading failed') or e:find('open') then return phrase('The file couldn’t be opened. It may be missing, damaged or still downloading.'), 'open' end
+  if e:find('no audio or video') or e:find('nothing to play') then return phrase('The file has no video or audio that can be played.'), 'format' end
+  if e:find('denied') or e:find('permission') then
+    return OPT.android and phrase('Android didn’t allow Dōga to read this file.') or phrase('Windows didn’t allow Dōga to read this file.'), 'open'
+  end
+  if (err or '') == '' then return phrase('Playback failed.') end
+  return phrase('Playback failed ({why}).'), nil, { why = err }
 end
 
--- greedy word wrap into at most n lines; the last one is cut with an ellipsis if it runs over
-function st.lines(text, maxw, px, n, mono)
-  local lines, cur = {}, ''
-  local function push()
-    if #lines == n - 1 then
-      lines[n] = fit(cur .. '…', maxw, px, mono)
-      return false
-    end
-    lines[#lines + 1], cur = cur, ''
-    return true
-  end
-  for word in text:gmatch('%S+') do
-    local candidate = cur == '' and word or cur .. ' ' .. word
-    if text_w(candidate, px, mono) <= maxw then
-      cur = candidate
-    else
-      if cur ~= '' and not push() then return lines end
-      -- Japanese titles and machine-generated labels may have no spaces at all.
-      local used = 0
-      for ch in word:gmatch('[%z\1-\127\194-\244][\128-\191]*') do
-        local width = text_w(ch, px, mono)
-        if cur ~= '' and used + width > maxw then
-          if not push() then return lines end
-          used = 0
-        end
-        cur, used = cur .. ch, used + width
-      end
-    end
-  end
-  lines[#lines + 1] = fit(cur, maxw, px, mono)
-  return lines
-end
+st.lines = K.lines
 local wrap = st.lines
 
 local function draw_osd(now)
@@ -1433,18 +1416,18 @@ local function signal_state()
   local tp = mp.get_property_native('video-target-params') or {}
   local hdr = vp.gamma == 'pq' or vp.gamma == 'hlg'
   local out_hdr = tp.gamma == 'pq' or tp.gamma == 'hlg'
-  local state = hdr and (out_hdr and 'Passthrough' or 'Tone-mapped') or 'Exact'
+  local state = hdr and (out_hdr and phrase('Passthrough||HDR colours') or phrase('Tone-mapped')) or phrase('Exact||colours, as in the file')
   local parts = {}
   if vp.w then parts[#parts + 1] = vp.w .. '×' .. vp.h end
   local codec = (mp.get_property('video-format') or ''):upper()
   local depth = (vp.pixelformat or ''):match('p(%d%d)') or (vp.pixelformat and vp.pixelformat:match('^nv12') and '8') or nil
-  if codec ~= '' then parts[#parts + 1] = codec .. (depth and (' ' .. depth .. '-bit') or '') end
+  if codec ~= '' then parts[#parts + 1] = codec .. (depth and (' ' .. tr('{n}-bit', { n = depth })) or '') end
   if hdr then
     parts[#parts + 1] = (vp.gamma == 'pq' and 'HDR10 PQ' or 'HLG') .. (out_hdr and '' or ' → SDR')
     parts[#parts + 1] = out_hdr and (vp.primaries or ''):upper() or 'BT.2390'
   else
     if vp.colormatrix then parts[#parts + 1] = vp.colormatrix:upper() end
-    if vp.colorlevels then parts[#parts + 1] = vp.colorlevels:sub(1, 1):upper() .. vp.colorlevels:sub(2) end
+    if vp.colorlevels then parts[#parts + 1] = vp.colorlevels == 'limited' and tr('Limited||colour range') or vp.colorlevels == 'full' and tr('Full||colour range') or vp.colorlevels end
   end
   return state, table.concat(parts, ' · ')
 end
@@ -1454,16 +1437,17 @@ local function draw_info(vw)
   local state, detail = signal_state()
   local x, y = 16 * s, TOP_H * s + 16 * s
   local conv = state == 'Tone-mapped'
-  local w = 12 * s + 16 * s + text_w(state:upper(), 11 * s) * 1.1 + 12 * s + text_w(detail, 12 * s) + 16 * s
+  state = K.upper(tr(state))
+  local w = 12 * s + 16 * s + text_w(state, 11 * s) * 1.1 + 12 * s + text_w(detail, 12 * s) + 16 * s
   fill(cut(x, y, w, 28 * s, 4 * s), T.surface1)
   stroke(cut(x, y, w, 28 * s, 4 * s), T.line, 1 * s)
   fill(diamond(x + 14 * s, y + 14 * s, 4.5 * s), conv and T.danger or T.signal)
-  txt(x + 26 * s, y + 14 * s, state:upper(), { size = 11, weight = 600, color = conv and T.danger or T.ink, extra = '\\fsp0.8' })
-  txt(x + 26 * s + text_w(state:upper(), 11 * s) * 1.1 + 12 * s, y + 14 * s, detail, { size = 12, weight = 500, color = T.muted })
+  txt(x + 26 * s, y + 14 * s, state, { size = 11, weight = 600, color = conv and T.danger or T.ink, extra = '\\fsp0.8' })
+  txt(x + 26 * s + text_w(state, 11 * s) * 1.1 + 12 * s, y + 14 * s, detail, { size = 12, weight = 500, color = T.muted })
   local a = selected('audio')
   local lines = {
-    'Audio  ' .. (a and (track_name(a) .. ' · ' .. track_meta(a)) or 'none'),
-    'File  ' .. basename(st.path or ''),
+    tr('Audio') .. '  ' .. (a and (track_name(a) .. ' · ' .. track_meta(a)) or tr('none||audio')),
+    tr('File') .. '  ' .. basename(st.path or ''),
   }
   for i, l in ipairs(lines) do
     local ly = y + 28 * s + 10 * s + (i - 1) * 24 * s
@@ -1528,17 +1512,17 @@ local function draw_idle(vw)
     l1 = name_y + 30 * u + 10 * s + isz * s
     l2 = l1 + isz * s * 1.5
   end
-  txt(gx + 4 * u, l1, 'Plays the file exactly as it was made.', { size = isz, color = T.ink, an = 1, alpha = a1 })
-  local instr = OPT.android and 'Tap here to open a video.'
-    or ('Drop a file anywhere, or press  ' .. hotkey_label('open') .. '  to open one.')
+  txt(gx + 4 * u, l1, tr('Plays the file exactly as it was made.'), { size = isz, color = T.ink, an = 1, alpha = a1 })
+  local instr = OPT.android and tr('Tap here to open a video.')
+    or tr('Drop a file anywhere, or press  {key}  to open one.', { key = hotkey_label('open') })
   txt(gx + 4 * u, l2, instr, { size = isz, color = T.muted, an = 1, alpha = a1 })
   zone('idle-open', gx, l2 - isz * s - 6 * s, text_w(instr, isz * s), isz * s + 12 * s)
   local by = h - 64 * u
 
   -- a newer Dōga is out: one quiet chip, top-left
   if st.update then
-    local label = st.update.state == 'downloading' and string.format('Downloading %s… %d%%', st.update.version, st.update.pct or 0)
-      or ('Update to ' .. st.update.version)
+    local label = st.update.state == 'downloading' and tr('Downloading {version}… {n}%', { version = st.update.version, n = st.update.pct or 0 })
+      or tr('Update to {version}', { version = st.update.version })
     local uw, uh = text_w(label, 13 * s) + 52 * s, 36 * s
     local ux, uy = 42 * u, 28 * u + 46 * u -- under the top-left HUD label
     local hov = within(ux, uy, uw, uh) and st.update.state ~= 'downloading'
@@ -1561,7 +1545,7 @@ local function draw_idle(vw)
       lib_bottom = dy + dh
     end
     local da = 255 - K.span(t, 0.95, 1.3) * 255
-    for _, b in ipairs({ { 'directories', 'Directories', 'open' }, { 'library', 'Library', 'play' } }) do
+    for _, b in ipairs({ { 'directories', tr('Directories'), 'open' }, { 'library', tr('Library'), 'play' } }) do
       local dw = text_w(b[2], 13 * s) + 52 * s
       dx = dx - dw
       local hov = within(dx, dy, dw, dh)
@@ -1610,14 +1594,14 @@ local function draw_idle(vw)
       local a2 = 255 - K.span(t, 0.95, 1.3) * 255
       local y = top_of() + (1 - K.out_cubic(K.span(t, 0.95, 1.3))) * 8 * k
       local rw = vw - rx - 32 * k
-      local clear_done = false
+      local clear_done, clear = false, K.upper(tr('Clear||a list, to empty it'))
       local function head(label)
         txt(rx + 12 * k, y - 14 * k, label, { size = 11 * f, weight = 600, color = T.muted, extra = '\\fsp1.5', alpha = a2 })
         if clear_done then return end
         clear_done = true -- once, beside the first header; it goes away with the list
-        local cw, chh = text_w('CLEAR', 11 * k) + 32 * k, 24 * k
+        local cw, chh = text_w(clear, 11 * k) + 1.5 * K.len(clear) + 24 * k, 24 * k
         local cx, cy = rx + rw - cw, y - 14 * k - chh / 2
-        txt(rx + rw - 12 * k, y - 14 * k, 'CLEAR', { size = 11 * f, weight = 600, an = 6,
+        txt(rx + rw - 12 * k, y - 14 * k, clear, { size = 11 * f, weight = 600, an = 6,
           color = within(cx, cy, cw, chh) and T.ink or T.muted, extra = '\\fsp1.5', alpha = a2 })
         zone('recent-clear', cx, cy, cw, chh)
       end
@@ -1630,19 +1614,20 @@ local function draw_idle(vw)
         y = y + rh
       end
       local function stopped(e)
-        return 'Stopped at ' .. short_time(e.pos) .. (e.dur and e.dur > 0 and (' of ' .. short_time(e.dur)) or '')
+        local with = { time = short_time(e.pos), length = short_time(e.dur) }
+        return e.dur and e.dur > 0 and tr('Stopped at {time} of {length}', with) or tr('Stopped at {time}', with)
       end
       if cont then
-        head('CONTINUE')
-        local meta = (cont.pos or 0) > 5 and stopped(cont) or (cont.series and ('Next in ' .. cont.series) or 'Next episode')
+        head(K.upper(tr('Continue||watching')))
+        local meta = (cont.pos or 0) > 5 and stopped(cont) or cont.series and tr('Next in {series}', { series = cont.series }) or tr('Next episode')
         line('play', T.accent, clean_title(cont.path), meta, cont.path)
         if n > 0 then y = y + gap end
       end
       if n > 0 then
-        head('RECENT')
+        head(K.upper(tr('Recent||files')))
         for i = 1, n do
           local rr = rows[i]
-          line('open', T.muted, basename(rr.path), st.done(rr) and 'Watched' or stopped(rr), rr.path)
+          line('open', T.muted, basename(rr.path), st.done(rr) and tr('Watched') or stopped(rr), rr.path)
         end
       end
     end
@@ -1668,18 +1653,18 @@ local function pref_items(kind)
     st[key] = v
     mp.set_property(prop, v or '')
     save_settings()
-    osd(kind == 'audio' and 'audio' or 'subs', kind == 'audio' and 'Audio' or 'Subtitles',
-      v and ('prefer ' .. lang_name(v) .. ' in every file') or 'use each file\'s default')
+    osd(kind == 'audio' and 'audio' or 'subs', kind == 'audio' and tr('Audio') or tr('Subtitles'),
+      v and tr('prefer {language} in every file', { language = lang_name(v) }) or tr('use each file’s default'))
   end
-  local it = { { sep = true }, { header = 'FOR EVERY FILE' } }
-  it[#it + 1] = radio('Each file\'s default', pref == nil, function() set(nil) end)
+  local it = { { sep = true }, { header = K.upper(tr('For every file')) } }
+  it[#it + 1] = radio(tr('Each file’s default'), pref == nil, function() set(nil) end)
   it[#it].keep = true
   if pref then
-    it[#it + 1] = radio('Prefer ' .. lang_name(pref), true, function() end)
+    it[#it + 1] = radio(tr('Prefer {language}', { language = lang_name(pref) }), true, function() end)
     it[#it].keep = true
   end
   if cur_lang and cur_lang ~= pref then
-    it[#it + 1] = radio('Prefer ' .. lang_name(cur_lang), false, function() set(cur_lang) end)
+    it[#it + 1] = radio(tr('Prefer {language}', { language = lang_name(cur_lang) }), false, function() set(cur_lang) end)
     it[#it].keep = true
   end
   return it
@@ -1701,69 +1686,69 @@ end
 local function cm_audio()
   local it = {}
   local list = tracks_of('audio')
-  if #list == 0 then it[1] = { header = 'NO AUDIO TRACKS' } end
+  if #list == 0 then it[1] = { header = K.upper(tr('No audio tracks')) } end
   if st.mix and #list > 1 then
     -- every track plays; each row is that track's own volume (click the name to silence it)
-    it[1] = { header = 'PLAYING TOGETHER' }
+    it[1] = { header = K.upper(tr('Playing together||these audio tracks')) }
     for _, t in ipairs(list) do
       local v = st.mix_vol(t.id)
       st.track_rows(it, { label = track_name(t), vol = v, check = v > 0, keep = true,
         fn = function() st.mix_step(t.id) end, step = function(d) st.mix_step(t.id, d) end })
     end
     it[#it + 1] = { sep = true }
-    it[#it + 1] = { label = 'Play all tracks together', check = true, fn = function() st.mix_off() end }
+    it[#it + 1] = { label = tr('Play all tracks together'), check = true, fn = function() st.mix_off() end }
   else
     for _, t in ipairs(list) do
       st.track_rows(it, radio(track_name(t), t.selected, function() pick_track('audio', t.id); show_track_osd('audio', t) end, track_meta(t)))
     end
     if #list > 1 then
       it[#it + 1] = { sep = true }
-      it[#it + 1] = { label = 'Play all tracks together', check = false, keep = true, fn = function() st.mix_on() end }
+      it[#it + 1] = { label = tr('Play all tracks together'), check = false, keep = true, fn = function() st.mix_on() end }
     end
   end
   local d = cfg.audio_delay or 0
   it[#it + 1] = { sep = true }
-  it[#it + 1] = { header = 'DELAY  ' .. delay_text(d) }
-  it[#it + 1] = { label = 'Earlier by 50 ms', key = hotkey_label('audio-minus'), keep = true, fn = function() nudge_audio(-0.05) end }
-  it[#it + 1] = { label = 'Later by 50 ms', key = hotkey_label('audio-plus'), keep = true, fn = function() nudge_audio(0.05) end }
-  it[#it + 1] = { label = 'Reset delay', keep = true, disabled = math.abs(d) < 0.001, fn = function() nudge_audio(0) end }
+  it[#it + 1] = { header = K.upper(tr('Delay')) .. '  ' .. delay_text(d) }
+  it[#it + 1] = { label = tr('Earlier by 50 ms'), key = hotkey_label('audio-minus'), keep = true, fn = function() nudge_audio(-0.05) end }
+  it[#it + 1] = { label = tr('Later by 50 ms'), key = hotkey_label('audio-plus'), keep = true, fn = function() nudge_audio(0.05) end }
+  it[#it + 1] = { label = tr('Reset delay'), keep = true, disabled = math.abs(d) < 0.001, fn = function() nudge_audio(0) end }
   for _, p in ipairs(pref_items('audio')) do it[#it + 1] = p end
   return it
 end
 
 local function cm_subs()
-  local it = { radio('Off', not selected('sub'), function() pick_track('sub', 'no'); show_track_osd('sub', nil) end) }
+  local it = { radio(tr('Off||subtitles'), not selected('sub'), function() pick_track('sub', 'no'); show_track_osd('sub', nil) end) }
   for _, t in ipairs(tracks_of('sub')) do
     st.track_rows(it, radio(track_name(t), t.selected, function() pick_track('sub', t.id); show_track_osd('sub', t) end, track_meta(t)))
   end
   local d = mp.get_property_number('sub-delay') or 0
   it[#it + 1] = { sep = true }
-  it[#it + 1] = { header = string.format('DELAY  %+.2fs', d) }
-  it[#it + 1] = { label = 'Earlier by 50 ms', key = hotkey_label('sub-minus'), keep = true, fn = function() mp.commandv('add', 'sub-delay', -0.05) end }
-  it[#it + 1] = { label = 'Later by 50 ms', key = hotkey_label('sub-plus'), keep = true, fn = function() mp.commandv('add', 'sub-delay', 0.05) end }
-  it[#it + 1] = { label = 'Reset delay', keep = true, disabled = math.abs(d) < 0.001, fn = function() mp.set_property_number('sub-delay', 0) end }
+  it[#it + 1] = { header = K.upper(tr('Delay')) .. '  ' .. st.seconds(d) }
+  it[#it + 1] = { label = tr('Earlier by 50 ms'), key = hotkey_label('sub-minus'), keep = true, fn = function() mp.commandv('add', 'sub-delay', -0.05) end }
+  it[#it + 1] = { label = tr('Later by 50 ms'), key = hotkey_label('sub-plus'), keep = true, fn = function() mp.commandv('add', 'sub-delay', 0.05) end }
+  it[#it + 1] = { label = tr('Reset delay'), keep = true, disabled = math.abs(d) < 0.001, fn = function() mp.set_property_number('sub-delay', 0) end }
   for _, p in ipairs(pref_items('sub')) do it[#it + 1] = p end
   return it
 end
 
-local ASPECTS = { { 'Auto', 'no', -1 }, { '16:9', '16:9', 16 / 9 }, { '4:3', '4:3', 4 / 3 }, { '21:9', '2.333', 2.333 }, { '2.39:1', '2.39', 2.39 } }
+local ASPECTS = { { phrase('Auto||aspect ratio'), 'no', -1 }, { '16:9', '16:9', 16 / 9 }, { '4:3', '4:3', 4 / 3 }, { '21:9', '2.333', 2.333 }, { '2.39:1', '2.39', 2.39 } }
 local function cm_video()
   local it = {}
   local vt = tracks_of('video')
   if #vt > 1 then
-    it[#it + 1] = { header = 'TRACK' }
+    it[#it + 1] = { header = K.upper(tr('Track||of the video')) }
     for _, t in ipairs(vt) do
       st.track_rows(it, radio(track_name(t), t.selected, function() mp.set_property_number('vid', t.id) end, track_meta(t)))
     end
   end
-  it[#it + 1] = { header = 'ASPECT RATIO' }
+  it[#it + 1] = { header = K.upper(tr('Aspect ratio')) }
   local cur = mp.get_property_number('video-aspect-override') or -1
   for _, a in ipairs(ASPECTS) do
     local on = (a[3] < 0 and cur <= 0) or (a[3] > 0 and math.abs(cur - a[3]) < 0.01)
-    it[#it + 1] = radio(a[1], on, function() mp.set_property('video-aspect-override', a[2]) end, a[3] < 0 and 'from the file' or nil)
+    it[#it + 1] = radio(tr(a[1]), on, function() mp.set_property('video-aspect-override', a[2]) end, a[3] < 0 and tr('from the file||aspect ratio') or nil)
     it[#it].keep = true
   end
-  it[#it + 1] = { header = 'ROTATE' }
+  it[#it + 1] = { header = K.upper(tr('Rotate||the picture')) }
   local rot = mp.get_property_number('video-rotate') or 0
   for _, d in ipairs({ 0, 90, 180, 270 }) do
     it[#it + 1] = radio(d .. '°', rot == d, function() mp.set_property_number('video-rotate', d) end)
@@ -1771,10 +1756,10 @@ local function cm_video()
   end
   it[#it + 1] = { sep = true }
   local di = mp.get_property('deinterlace') == 'yes'
-  it[#it + 1] = { label = 'Deinterlace', check = di, keep = true, meta = 'only for interlaced sources',
+  it[#it + 1] = { label = tr('Deinterlace'), check = di, keep = true, meta = tr('only for interlaced sources'),
     fn = function() mp.set_property('deinterlace', di and 'no' or 'yes') end }
-  it[#it + 1] = { label = 'Screenshot', key = hotkey_label('shot'), fn = function() mp.commandv('script-binding', 'doga/screenshot') end }
-  it[#it + 1] = { label = 'Copy frame', key = hotkey_label('copy'), fn = function() mp.commandv('script-binding', 'doga/copy-frame') end }
+  it[#it + 1] = { label = tr('Screenshot'), key = hotkey_label('shot'), fn = function() mp.commandv('script-binding', 'doga/screenshot') end }
+  it[#it + 1] = { label = tr('Copy frame'), key = hotkey_label('copy'), fn = function() mp.commandv('script-binding', 'doga/copy-frame') end }
   return it
 end
 
@@ -1782,10 +1767,10 @@ local function cm_speed()
   local it = {}
   local sp = mp.get_property_number('speed') or 1
   for _, v in ipairs({ 0.5, 0.75, 1, 1.25, 1.5, 2 }) do
-    it[#it + 1] = radio(string.format('%g×', v), math.abs(sp - v) < 0.001, function()
+    it[#it + 1] = radio(K.words.num(string.format('%g×', v)), math.abs(sp - v) < 0.001, function()
       mp.set_property_number('speed', v)
-      osd('play', 'Speed', string.format('%g×', v))
-    end, v == 1 and 'normal' or nil)
+      osd('play', tr('Speed'), K.words.num(string.format('%g×', v)))
+    end, v == 1 and tr('normal||speed') or nil)
     it[#it].keep = true
   end
   return it
@@ -1794,7 +1779,7 @@ end
 local function cm_theme()
   local it = {}
   for i, t in ipairs(THEMES) do
-    it[#it + 1] = radio(t.name, i == theme_i, function() set_theme(i); save_settings(); osd('info', 'Theme', t.name) end, t.kanji)
+    it[#it + 1] = radio(t.name, i == theme_i, function() set_theme(i); save_settings(); osd('info', tr('Theme'), t.name) end, t.kanji)
     it[#it].keep = true
   end
   return it
@@ -1804,7 +1789,7 @@ local function set_ontop(v)
   cfg.ontop = v and true or false
   mp.set_property_bool('ontop', cfg.ontop)
   save_settings()
-  osd('info', 'Always on top', cfg.ontop and 'on' or 'off', nil, { off = not cfg.ontop })
+  osd('info', tr('Always on top'), cfg.ontop and tr('on||is switched on') or tr('off||is switched off'), nil, { off = not cfg.ontop })
 end
 
 local function start_update()
@@ -1812,12 +1797,12 @@ local function start_update()
   if OPT.portable then
     -- a portable folder is replaced by hand: show where the new zip is
     mp.commandv('script-message-to', 'main', 'doga-open-url', 'https://github.com/invictus-1/Doga/releases/latest')
-    osd('info', 'Update', st.update.version, 'opening the download page')
+    osd('info', tr('Update||a newer Dōga'), st.update.version, tr('opening the download page'))
     return
   end
   st.update.state, st.update.pct = 'downloading', 0
   mp.commandv('script-message-to', 'main', 'doga-update-install')
-  osd('info', 'Update', 'downloading ' .. st.update.version)
+  osd('info', tr('Update||a newer Dōga'), tr('downloading {version}', { version = st.update.version }))
 end
 
 local function cm_main()
@@ -1826,28 +1811,28 @@ local function cm_main()
   local top = {}
   if st.update then
     if st.update.state == 'downloading' then
-      top = { { label = string.format('Downloading update… %d%%', st.update.pct or 0), disabled = true }, { sep = true } }
+      top = { { label = tr('Downloading update… {n}%', { n = st.update.pct or 0 }), disabled = true }, { sep = true } }
     else
-      top = { { label = 'Update to ' .. st.update.version, value = 'new', fn = start_update }, { sep = true } }
+      top = { { label = tr('Update to {version}', { version = st.update.version }), value = tr('new||update'), fn = start_update }, { sep = true } }
     end
   end
   local items = {
-    { label = 'Open file…', key = hotkey_label('open'), fn = function() mp.commandv('script-message-to', 'main', 'doga-open') end },
-    { label = 'Library…', fn = function() st.L.open('library') end },
-    { label = 'Directories…', fn = function() st.L.open('directories') end },
+    { label = tr('Open file…'), key = hotkey_label('open'), fn = function() mp.commandv('script-message-to', 'main', 'doga-open') end },
+    { label = tr('Library…'), fn = function() st.L.open('library') end },
+    { label = tr('Directories…'), fn = function() st.L.open('directories') end },
     { sep = true },
-    { label = 'Audio', sub = cm_audio, value = not nofile and chip_label('audio') or nil, disabled = nofile },
-    { label = 'Subtitles', sub = cm_subs, value = not nofile and chip_label('sub') or nil, disabled = nofile },
-    { label = 'Video', sub = cm_video, disabled = nofile },
-    { label = 'Speed', sub = cm_speed, value = math.abs(sp - 1) > 0.001 and string.format('%g×', sp) or nil, disabled = nofile },
-    { label = 'Theme', sub = cm_theme, value = THEMES[theme_i].name },
+    { label = tr('Audio'), sub = cm_audio, value = not nofile and chip_label('audio') or nil, disabled = nofile },
+    { label = tr('Subtitles'), sub = cm_subs, value = not nofile and chip_label('sub') or nil, disabled = nofile },
+    { label = tr('Video'), sub = cm_video, disabled = nofile },
+    { label = tr('Speed'), sub = cm_speed, value = math.abs(sp - 1) > 0.001 and K.words.num(string.format('%g×', sp)) or nil, disabled = nofile },
+    { label = tr('Theme'), sub = cm_theme, value = THEMES[theme_i].name },
     { sep = true },
-    { label = 'Playlist', key = hotkey_label('playlist'), check = st.panel, fn = function() st.panel = not st.panel; apply_margin(); save_settings() end },
-    { label = 'Info', key = hotkey_label('info'), check = st.info, disabled = nofile, fn = function() st.info = not st.info end },
-    { label = 'Fullscreen', key = hotkey_label('full'), check = st.fs, desktop = true, fn = function() mp.commandv('cycle', 'fullscreen') end },
-    { label = 'Always on top', key = hotkey_label('ontop'), check = cfg.ontop, desktop = true, fn = function() set_ontop(not cfg.ontop) end },
+    { label = tr('Playlist'), key = hotkey_label('playlist'), check = st.panel, fn = function() st.panel = not st.panel; apply_margin(); save_settings() end },
+    { label = tr('Info'), key = hotkey_label('info'), check = st.info, disabled = nofile, fn = function() st.info = not st.info end },
+    { label = tr('Fullscreen'), key = hotkey_label('full'), check = st.fs, desktop = true, fn = function() mp.commandv('cycle', 'fullscreen') end },
+    { label = tr('Always on top'), key = hotkey_label('ontop'), check = cfg.ontop, desktop = true, fn = function() set_ontop(not cfg.ontop) end },
     { sep = true },
-    { label = 'Settings…', key = hotkey_label('settings'), fn = function() open_settings() end },
+    { label = tr('Settings…'), key = hotkey_label('settings'), fn = function() open_settings() end },
   }
   for i = #top, 1, -1 do table.insert(items, 1, top[i]) end
   if OPT.android then -- a phone is always fullscreen and has no windows to stay above
@@ -1865,6 +1850,24 @@ local function cm_height(items)
   local h = CM_PAD * 2
   for _, it in ipairs(items) do h = h + (it.sep and CM_SEP or it.header and CM_HEAD or CM_ROW) end
   return h * st.s
+end
+
+-- How wide a menu is: w (css px), or as much more as its longest line needs in this language.
+function st.cm_width(items, w)
+  local s = st.s
+  if items.w_s ~= s then
+    local need = 0
+    for _, it in ipairs(items) do
+      if it.header then need = math.max(need, text_w(it.header, 10) + 1.5 * K.len(it.header) / s + 28)
+      elseif it.label then
+        local tail = not OPT.android and it.key or it.value or it.meta
+        tail = it.vol and 102 or tail and tail ~= '' and text_w(tail, 12) + 12 or 0
+        need = math.max(need, 46 + text_w(it.label, 14) + tail + (it.sub and 22 or 0))
+      end
+    end
+    items.w, items.w_s = need, s
+  end
+  return math.min(math.max(w, math.min(math.ceil(items.w), 420)) * s, st.w - 8 * s)
 end
 
 local function cm_place(x, y, w, h)
@@ -1950,7 +1953,7 @@ local function cm_panel(items, x, y, w, level)
           fill(rect(b[1], cy - bw / 2, bw, bw), on and T.lineStrong or T.line)
           txt(b[1] + bw / 2, cy, b[3], { size = 15, weight = 600, an = 5, color = on and T.ink or T.muted })
         end
-        txt((mx + bw + px) / 2, cy, it.vol .. '%', { size = 12, weight = 600, an = 5, color = it.vol == 0 and T.faint or T.ink })
+        txt((mx + bw + px) / 2, cy, tr('{n}%', { n = it.vol }), { size = 12, weight = 600, an = 5, color = it.vol == 0 and T.faint or T.ink })
         steps = { { mx, -5 }, { px, 5 } }
         right = mx - 10 * s
       end
@@ -1975,7 +1978,7 @@ end
 local function draw_context_menu()
   local cm = st.cm
   local s = st.s
-  local w = CM_W * s
+  local w = st.cm_width(cm.items, CM_W)
   local first, last, h, pad = st.cm_window(cm, cm.items)
   local x, y = cm_place(cm.x, cm.y, w, h)
   -- hover on a main row decides the open submenu (on a touch screen a tap does: there is no hover)
@@ -1995,7 +1998,7 @@ local function draw_context_menu()
   cm_panel(cm.items, x, y, w, 1)
   st.cm_rects = { { x, y, w, h } }
   if cm.sub then
-    local sw = CM_SUB_W * s
+    local sw = st.cm_width(cm.sub.items, CM_SUB_W)
     local _, _, sh = st.cm_window(cm.sub, cm.sub.items)
     local sx = x + w - 4 * s
     if sx + sw > st.w - 4 * s then sx = x - sw + 4 * s end
@@ -2050,62 +2053,66 @@ end
 
 delay_text = function(d)
   d = d or 0
-  return string.format('%+d ms', math.floor(d * 1000 + (d >= 0 and 0.5 or -0.5)))
+  return tr('{n} ms||milliseconds', { n = string.format('%+d', math.floor(d * 1000 + (d >= 0 and 0.5 or -0.5))) })
 end
+-- a subtitle delay: +0.50s
+function st.seconds(d) return tr('{n}s||seconds', { n = K.words.num(string.format('%+.2f', d)) }) end
 nudge_audio = function(delta)
   cfg.audio_delay = (delta == 0) and 0 or math.floor(((cfg.audio_delay or 0) + delta) * 1000 + 0.5) / 1000
   mp.set_property_number('audio-delay', cfg.audio_delay)
   save_settings()
-  osd('audio', 'Audio delay', delay_text(cfg.audio_delay), cfg.audio_delay == 0 and 'in sync with the video' or (cfg.audio_delay > 0 and 'sound later' or 'sound earlier'))
+  osd('audio', tr('Audio delay'), delay_text(cfg.audio_delay), cfg.audio_delay == 0 and tr('in sync with the video')
+    or cfg.audio_delay > 0 and tr('sound later') or tr('sound earlier'))
 end
 
 -- Every remappable action, with its default key (from ui/input.conf) and what it runs.
 local HOTKEYS = {
-  { id = 'pause', label = 'Play / pause', key = 'SPACE', cmd = 'script-binding doga/play-pause' },
-  { id = 'audio', label = 'Next audio track', key = 'b', cmd = 'script-binding doga/cycle-audio' },
-  { id = 'audio-back', label = 'Previous audio track', key = 'B', cmd = 'script-binding doga/cycle-audio-back' },
-  { id = 'sub', label = 'Next subtitle track', key = 'v', cmd = 'script-binding doga/cycle-sub' },
-  { id = 'sub-back', label = 'Previous subtitle track', key = 'V', cmd = 'script-binding doga/cycle-sub-back' },
-  { id = 'seek-back', label = 'Seek back', key = 'LEFT', cmd = 'script-binding doga/seek-back' },
-  { id = 'seek-fwd', label = 'Seek forward', key = 'RIGHT', cmd = 'script-binding doga/seek-fwd' },
-  { id = 'vol-up', label = 'Volume up', key = 'UP', cmd = 'script-binding doga/vol-up' },
-  { id = 'vol-down', label = 'Volume down', key = 'DOWN', cmd = 'script-binding doga/vol-down' },
-  { id = 'mute', label = 'Mute', key = 'm', cmd = 'script-binding doga/mute' },
-  { id = 'full', label = 'Fullscreen', key = 'ENTER', cmd = 'no-osd cycle fullscreen' },
-  { id = 'ontop', label = 'Always on top', key = 't', cmd = 'script-binding doga/toggle-ontop' },
-  { id = 'playlist', label = 'Playlist', key = 'p', cmd = 'script-binding doga/toggle-playlist' },
-  { id = 'next', label = 'Next in playlist', key = 'PGDWN', cmd = 'no-osd playlist-next' },
-  { id = 'prev', label = 'Previous in playlist', key = 'PGUP', cmd = 'no-osd playlist-prev' },
-  { id = 'info', label = 'Info', key = 'i', cmd = 'script-binding doga/toggle-info' },
-  { id = 'open', label = 'Open file', key = 'o', cmd = 'script-binding doga/open' },
-  { id = 'sub-minus', label = 'Subtitles earlier', key = 'z', cmd = 'script-binding doga/sub-delay-minus' },
-  { id = 'sub-plus', label = 'Subtitles later', key = 'x', cmd = 'script-binding doga/sub-delay-plus' },
-  { id = 'audio-minus', label = 'Audio earlier', key = 'Ctrl+z', cmd = 'script-binding doga/audio-delay-minus' },
-  { id = 'audio-plus', label = 'Audio later', key = 'Ctrl+x', cmd = 'script-binding doga/audio-delay-plus' },
-  { id = 'start-over', label = 'Back to the start', key = 'HOME', cmd = 'script-binding doga/start-over' },
-  { id = 'shot', label = 'Screenshot (picture only)', key = 's', cmd = 'script-binding doga/screenshot' },
-  { id = 'shot-subs', label = 'Screenshot with subtitles', key = 'S', cmd = 'script-binding doga/screenshot-subs' },
-  { id = 'copy', label = 'Copy frame to clipboard', key = 'Ctrl+c', cmd = 'script-binding doga/copy-frame' },
-  { id = 'frame-back', label = 'Previous frame', key = ',', cmd = 'no-osd frame-back-step' },
-  { id = 'frame-fwd', label = 'Next frame', key = '.', cmd = 'no-osd frame-step' },
-  { id = 'theme', label = 'Next theme', key = 'Ctrl+t', cmd = 'script-binding doga/cycle-theme' },
-  { id = 'settings', label = 'Settings', key = 'Ctrl+,', cmd = 'script-binding doga/settings' },
-  { id = 'quit', label = 'Quit', key = 'q', cmd = 'quit' },
+  { id = 'pause', label = phrase('Play / pause'), key = 'SPACE', cmd = 'script-binding doga/play-pause' },
+  { id = 'audio', label = phrase('Next audio track'), key = 'b', cmd = 'script-binding doga/cycle-audio' },
+  { id = 'audio-back', label = phrase('Previous audio track'), key = 'B', cmd = 'script-binding doga/cycle-audio-back' },
+  { id = 'sub', label = phrase('Next subtitle track'), key = 'v', cmd = 'script-binding doga/cycle-sub' },
+  { id = 'sub-back', label = phrase('Previous subtitle track'), key = 'V', cmd = 'script-binding doga/cycle-sub-back' },
+  { id = 'seek-back', label = phrase('Seek back'), key = 'LEFT', cmd = 'script-binding doga/seek-back' },
+  { id = 'seek-fwd', label = phrase('Seek forward'), key = 'RIGHT', cmd = 'script-binding doga/seek-fwd' },
+  { id = 'vol-up', label = phrase('Volume up'), key = 'UP', cmd = 'script-binding doga/vol-up' },
+  { id = 'vol-down', label = phrase('Volume down'), key = 'DOWN', cmd = 'script-binding doga/vol-down' },
+  { id = 'mute', label = phrase('Mute'), key = 'm', cmd = 'script-binding doga/mute' },
+  { id = 'full', label = phrase('Fullscreen'), key = 'ENTER', cmd = 'no-osd cycle fullscreen' },
+  { id = 'ontop', label = phrase('Always on top'), key = 't', cmd = 'script-binding doga/toggle-ontop' },
+  { id = 'playlist', label = phrase('Playlist'), key = 'p', cmd = 'script-binding doga/toggle-playlist' },
+  { id = 'next', label = phrase('Next in playlist'), key = 'PGDWN', cmd = 'no-osd playlist-next' },
+  { id = 'prev', label = phrase('Previous in playlist'), key = 'PGUP', cmd = 'no-osd playlist-prev' },
+  { id = 'info', label = phrase('Info'), key = 'i', cmd = 'script-binding doga/toggle-info' },
+  { id = 'open', label = phrase('Open file'), key = 'o', cmd = 'script-binding doga/open' },
+  { id = 'sub-minus', label = phrase('Subtitles earlier'), key = 'z', cmd = 'script-binding doga/sub-delay-minus' },
+  { id = 'sub-plus', label = phrase('Subtitles later'), key = 'x', cmd = 'script-binding doga/sub-delay-plus' },
+  { id = 'audio-minus', label = phrase('Audio earlier'), key = 'Ctrl+z', cmd = 'script-binding doga/audio-delay-minus' },
+  { id = 'audio-plus', label = phrase('Audio later'), key = 'Ctrl+x', cmd = 'script-binding doga/audio-delay-plus' },
+  { id = 'start-over', label = phrase('Back to the start'), key = 'HOME', cmd = 'script-binding doga/start-over' },
+  { id = 'shot', label = phrase('Screenshot (picture only)'), key = 's', cmd = 'script-binding doga/screenshot' },
+  { id = 'shot-subs', label = phrase('Screenshot with subtitles'), key = 'S', cmd = 'script-binding doga/screenshot-subs' },
+  { id = 'copy', label = phrase('Copy frame to clipboard'), key = 'Ctrl+c', cmd = 'script-binding doga/copy-frame' },
+  { id = 'frame-back', label = phrase('Previous frame'), key = ',', cmd = 'no-osd frame-back-step' },
+  { id = 'frame-fwd', label = phrase('Next frame'), key = '.', cmd = 'no-osd frame-step' },
+  { id = 'theme', label = phrase('Next theme'), key = 'Ctrl+t', cmd = 'script-binding doga/cycle-theme' },
+  { id = 'settings', label = phrase('Settings'), key = 'Ctrl+,', cmd = 'script-binding doga/settings' },
+  { id = 'quit', label = phrase('Quit'), key = 'q', cmd = 'quit' },
 }
 
 local function key_of(h) local k = cfg.keys[h.id]; if k == nil then return h.key end; return k end
 local HOTKEY_BY_ID = {}
 for _, h in ipairs(HOTKEYS) do HOTKEY_BY_ID[h.id] = h end
 
-local KEY_NAMES = { SPACE = 'Space', ENTER = 'Enter', LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', ESC = 'Esc', BS = 'Backspace',
-  DEL = 'Delete', INS = 'Insert', PGUP = 'Page Up', PGDWN = 'Page Down', HOME = 'Home', END = 'End', TAB = 'Tab' }
+local KEY_NAMES = { SPACE = phrase('Space||key'), ENTER = phrase('Enter||key'), LEFT = '←', RIGHT = '→', UP = '↑', DOWN = '↓', ESC = 'Esc', BS = phrase('Backspace||key'),
+  DEL = phrase('Delete||key'), INS = phrase('Insert||key'), PGUP = phrase('Page Up||key'), PGDWN = phrase('Page Down||key'), HOME = phrase('Home||key'),
+  END = phrase('End||key'), TAB = phrase('Tab||key'), Ctrl = phrase('Ctrl||key'), Shift = phrase('Shift||key'), Alt = phrase('Alt||key') }
 local function key_label(k)
   if not k or k == '' then return '—' end
   local mods, base = k:match('^(.-%+)([^+]+)$')
   if not mods then mods, base = '', k end
   if base:match('^%u$') then mods = mods .. 'Shift+' end
-  base = KEY_NAMES[base] or (#base == 1 and base:upper()) or base
-  return mods .. base
+  base = KEY_NAMES[base] and tr(KEY_NAMES[base]) or (#base == 1 and base:upper()) or base
+  return mods:gsub('%a+', function(m) return KEY_NAMES[m] and tr(KEY_NAMES[m]) end) .. base
 end
 hotkey_label = function(id)
   local h = HOTKEY_BY_ID[id]
@@ -2172,7 +2179,7 @@ local function captured(k)
   end
   apply_keys()
   save_settings()
-  osd('info', 'Hotkey', key_label(k), moved and ('taken from “' .. moved .. '”') or nil)
+  osd('info', tr('Hotkey'), key_label(k), moved and tr('taken from “{action}”', { action = tr(moved) }) or nil)
 end
 local function start_capture(id)
   stop_capture()
@@ -2186,8 +2193,8 @@ local function start_capture(id)
 end
 
 -- The page ------------------------------------------------------------------
-local SECTIONS = { 'General', 'Playback', 'Subtitles', 'Audio', 'Hotkeys', 'Problems', 'About' }
-if not OPT.android then table.insert(SECTIONS, 5, 'Mouse') end -- a phone has taps instead
+local SECTIONS = { phrase('General'), phrase('Playback'), phrase('Subtitles'), phrase('Audio'), phrase('Hotkeys'), phrase('Problems'), phrase('About') }
+if not OPT.android then table.insert(SECTIONS, 5, phrase('Mouse')) end -- a phone has taps instead
 local ENGINE = {}
 
 open_settings = function(section)
@@ -2201,21 +2208,34 @@ end
 local function close_settings() stop_capture(); st.settings = nil; render() end
 
 -- control helpers (all drawn inside the content clip)
-local function seg(ctx_clip, id, x, y, opts, current, data)
-  -- right-aligned row of chips; returns nothing
+-- right-aligned row of chips { label, value, language of the label }; where the row is wider than the
+-- page (maxw) they go on in the next line. Returns how wide it is.
+local function seg(ctx_clip, id, x, y, opts, current, data, maxw)
   local s = st.s
-  local h = 32 * s
-  local widths, total = {}, 0
-  for i, o in ipairs(opts) do widths[i] = text_w(o[1], 13 * s) + 28 * s; total = total + widths[i] + 6 * s end
-  local cx = x - total + 6 * s
+  local h, gap = 32 * s, 6 * s
+  maxw = maxw or st.set_w or math.huge
+  local widths, lines, total = {}, { {} }, 0
   for i, o in ipairs(opts) do
-    local on = o[2] == current
-    local hov = within(cx, y, widths[i], h)
-    fill(cut(cx, y, widths[i], h, 4 * s), on and T.accent or (hov and T.line or T.surface2), 0, ctx_clip)
-    txt(cx + widths[i] / 2, y + h / 2, o[1], { size = 13, weight = on and 600 or 500, an = 5, color = on and T.onAccent or T.ink, extra = ctx_clip })
-    zone('set-seg', cx, y, widths[i], h, { id = id, value = o[2], extra = data })
-    cx = cx + widths[i] + 6 * s
+    widths[i] = (o[3] and K.text_w_in(o[3], o[1], 13 * s) or text_w(o[1], 13 * s)) + 28 * s
+    if total > 0 and total + widths[i] > maxw then lines[#lines + 1], total = {}, 0 end
+    lines[#lines][#lines[#lines] + 1] = i
+    total = total + widths[i] + gap
   end
+  local wide = #lines > 1 and maxw or total - gap
+  for l, line in ipairs(lines) do
+    local cx, cy = x - wide, y + (l - 1) * (h + gap)
+    for _, i in ipairs(line) do
+      local o = opts[i]
+      local on = o[2] == current
+      local hov = within(cx, cy, widths[i], h)
+      local font, fs = K.font_of(o[3], OPT.android)
+      fill(cut(cx, cy, widths[i], h, 4 * s), on and T.accent or (hov and T.line or T.surface2), 0, ctx_clip)
+      txt(cx + widths[i] / 2, cy + h / 2, o[1], { size = 13, weight = on and 600 or 500, an = 5, color = on and T.onAccent or T.ink, extra = ctx_clip, font = font, fs = fs })
+      zone('set-seg', cx, cy, widths[i], h, { id = id, value = o[2], extra = data })
+      cx = cx + widths[i] + gap
+    end
+  end
+  return wide
 end
 local function sbutton(clip, id, x, y, label, data, primary)
   local s = st.s
@@ -2234,15 +2254,28 @@ local function sbutton(clip, id, x, y, label, data, primary)
   return w
 end
 
-local ONOFF = { { 'On', true }, { 'Off', false } }
+-- Buttons side by side from the right, { id, label, data, primary }; one that has no room left goes
+-- under them. Returns where the next one would end: x, y.
+function st.sbuttons(clip, x, y, list)
+  local s, rx = st.s, x
+  for _, b in ipairs(list) do
+    local w = text_w(b[2], 13 * s) + 32 * s
+    if rx < x and rx - w < x - (st.set_w or math.huge) then rx, y = x, y + 40 * s end
+    sbutton(clip, b[1], rx, y, b[2], b[3], b[4])
+    rx = rx - w - 8 * s
+  end
+  return rx, y
+end
+
+function st.onoff() return { { tr('On||switch'), true }, { tr('Off||switch'), false } } end
 
 -- Each section returns rows: { h = height, draw = function(x, y, w, clip) }
 -- The last file couldn't be played. Returns the card's bottom edge.
 function st.draw_error_card(x, y, maxw)
   local er, s = st.error, st.s
-  local title = 'Couldn’t play “' .. er.file .. '”'
-  local w = math.min(maxw, math.max(text_w(title, 15 * s), text_w(er.msg, 13 * s)) + 56 * s)
-  local lines = wrap(er.msg, w - 56 * s, 13 * s, 4)
+  local title, why = tr('Couldn’t play “{file}”', { file = er.file or tr('this file') }), tr(er.msg, er.with)
+  local w = math.min(maxw, math.max(text_w(title, 15 * s), text_w(why, 13 * s)) + 56 * s)
+  local lines = wrap(why, w - 56 * s, 13 * s, 4)
   local h = (54 + 18 * #lines) * s
   fill(cut(x, y, w, h, 8 * s), T.surface1)
   stroke(cut(x, y, w, h, 8 * s), T.danger, 1.5 * s)
@@ -2253,45 +2286,62 @@ function st.draw_error_card(x, y, maxw)
   return y + h
 end
 
-st.slim = setmetatable({}, { __mode = 'k' }) -- On/Off switches: they leave the description more room
--- ctrl_w: how much room (css px) the control on the right needs; the description gets the rest
-local function row(label, desc, control, h, ctrl_w)
-  local nw = st.set_narrow
-  if nw then
-    -- narrow (a phone held upright): label, up to two lines of description, then the control
-    -- on its own line
-    local s = st.s
-    local lines = desc and wrap(desc, nw, 12 * s, 2) or {}
-    local cy = (desc and 44 + 18 * (#lines - 1) or 32) + 16
-    local rh = control and cy + 32 + 16 or cy + 8
-    return { h = rh, draw = function(x, y, w, clip)
-      txt(x, y + (desc and 22 or 32) * s, fit(label, w, 14 * s), { size = 14, weight = 500, extra = clip })
-      for i, l in ipairs(lines) do txt(x, y + (44 + 18 * (i - 1)) * s, l, { size = 12, color = T.muted, extra = clip }) end
-      if control then control(x + w, y + cy * s, clip) end
-      fill(rect(x, y + rh * s - 1 * s, w, 1 * s), T.line, 0, clip)
-    end }
-  end
-  return { h = (h or 64) , draw = function(x, y, w, clip)
-    local s = st.s
-    txt(x, y + (desc and 22 or 32) * s, label, { size = 14, weight = 500, extra = clip })
-    local dw = control and (w - (ctrl_w or st.slim[control] and 100 or 200) * s - 24 * s) or w
-    if desc then txt(x, y + 44 * s, fit(desc, dw, 12 * s), { size = 12, color = T.muted, extra = clip }) end
-    if control then control(x + w, y + 16 * s, clip) end
-    fill(rect(x, y + (h or 64) * s - 1 * s, w, 1 * s), T.line, 0, clip)
+-- How much room a control takes: drawn once beside the page, and what it left there is looked at.
+function st.measure(control)
+  local keep_out, keep_zones = out, zones
+  out, zones = {}, {}
+  control(0, 0, '')
+  local w, h = 0, 32 * st.s
+  for _, z in ipairs(zones) do w, h = math.max(w, -z.x), math.max(h, z.y + z.h) end
+  out, zones = keep_out, keep_zones
+  return w, h
+end
+-- A row of the page: label and description on the left, the control on the right. The texts go on in
+-- the next line instead of being cut, so a row is as high as its texts are long in this language.
+-- Where the control leaves them too little room (a phone held upright), it stands under them.
+local function row(label, desc, control, h)
+  local s, w = st.s, st.set_w
+  local cw, ch = 0, 0
+  if control then cw, ch = st.measure(control) end
+  local dw = control and w - cw - 24 * s or w
+  local under = control and (st.set_narrow or dw < 240 * s) or false
+  if under then dw = w end
+  local names = wrap(label, dw, 14 * s, 3)
+  local lines = desc and desc ~= '' and wrap(desc, dw, 12 * s, 6) or {}
+  local ty = #lines > 0 and 22 or 32
+  local dy = ty + 18 * (#names - 1) + 22
+  local bottom = #lines > 0 and dy + 18 * (#lines - 1) or dy - 22
+  local cy = under and bottom + 16 or 16
+  local rh = math.max(not st.set_narrow and h or not control and bottom + 24 or 0, not st.set_narrow and 64 or 0, bottom + 20, control and cy + ch / s + 16 or 0)
+  return { h = rh, draw = function(x, y, _, clip)
+    for i, l in ipairs(names) do txt(x, y + (ty + 18 * (i - 1)) * s, l, { size = 14, weight = 500, extra = clip }) end
+    for i, l in ipairs(lines) do txt(x, y + (dy + 18 * (i - 1)) * s, l, { size = 12, color = T.muted, extra = clip }) end
+    if control then control(x + w, y + cy * s, clip) end
+    fill(rect(x, y + rh * s - 1 * s, w, 1 * s), T.line, 0, clip)
   end }
 end
-local function onoff(key)
-  local f = function(rx, y, clip) seg(clip, key, rx, y, ONOFF, cfg[key]) end
-  st.slim[f] = true
-  return f
+-- what a key is called in a sentence
+function st.key(id) local k = hotkey_label(id); return k == '' and '—' or k end
+-- chips with numbers: { text, value } each; of: what the value is a part of
+function st.numbers(text, list, of)
+  local all = {}
+  for i, n in ipairs(list) do all[i] = { tr(text, { n = n }), n / (of or 1) } end
+  return all
 end
+local function onoff(key) return function(rx, y, clip) seg(clip, key, rx, y, st.onoff(), cfg[key]) end end
 
 local function lang_line(kind)
   local pref = st[kind == 'audio' and 'alang' or 'slang']
-  return row(kind == 'audio' and 'Preferred audio language' or 'Preferred subtitle language',
-    pref and ('Every file opens with ' .. lang_name(pref) .. ' when it has it') or 'Each file\'s default · set it from ' .. (OPT.android and 'the long-press menu' or 'right-click') .. ' › ' .. (kind == 'audio' and 'Audio' or 'Subtitles'),
+  local how
+  if pref then how = tr('Every file opens with {language} when it has it', { language = lang_name(pref) })
+  elseif kind == 'audio' then
+    how = OPT.android and tr('Each file’s default · set it from the long-press menu › Audio') or tr('Each file’s default · set it from right-click › Audio')
+  else
+    how = OPT.android and tr('Each file’s default · set it from the long-press menu › Subtitles') or tr('Each file’s default · set it from right-click › Subtitles')
+  end
+  return row(kind == 'audio' and tr('Preferred audio language') or tr('Preferred subtitle language'), how,
     pref and function(rx, y, clip)
-      sbutton(clip, 'set-clear-lang', rx, y, 'Clear ' .. lang_name(pref), { kind = kind })
+      sbutton(clip, 'set-clear-lang', rx, y, tr('Clear {language}||no longer prefer it', { language = lang_name(pref) }), { kind = kind })
     end or nil)
 end
 
@@ -2315,9 +2365,9 @@ mp.register_script_message('doga-problems', function(j)
   local d = utils.parse_json(j or '')
   if not d then return end
   if OPT.android then for _, p in ipairs(d.list) do p.when = st.local_time(p.when) end end
-  if d.ok then d.said = ({ clear = 'Deleted.', off = 'Deleted.', copy = 'Copied.' })[d.did]
-  elseif d.did == 'copy' then d.failed = 'It couldn’t be copied. Wait a moment and try again.'
-  else d.failed = 'That didn’t work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.' end
+  if d.ok then d.said = ({ clear = phrase('Deleted.'), off = 'Deleted.', copy = phrase('Copied.') })[d.did]
+  elseif d.did == 'copy' then d.failed = phrase('It couldn’t be copied. Wait a moment and try again.')
+  else d.failed = phrase('That didn’t work, so nothing has changed. Another program may be using the file with the list. Wait a moment and try again.') end
   st.problems = d
   render()
 end)
@@ -2340,27 +2390,27 @@ function st.problem_rows()
     end }
   end
   gap(12)
-  say('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this ' .. (OPT.android and 'phone' or 'PC') .. ' for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.', 13, 'muted')
+  say(OPT.android and tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this phone for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.')
+    or tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this PC for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.'), 13, 'muted')
   gap(8)
   if not d then return rows end
   if not d.kept then
-    say('This Dōga keeps no list: it runs as administrator, or another Dōga is open.', 14, 'ink')
+    say(tr('This Dōga keeps no list: it runs as administrator, or another Dōga is open.'), 14, 'ink')
     return rows
   end
-  rows[#rows + 1] = row('Keep a list of problems', 'Turning it off also deletes the list', function(rx, y, clip)
-    seg(clip, 'problems', rx, y, ONOFF, d.on)
-  end, 64, 100)
-  if d.failed then gap(10); say(d.failed, 13, 'danger') end
+  rows[#rows + 1] = row(tr('Keep a list of problems'), tr('Turning it off also deletes the list'), function(rx, y, clip)
+    seg(clip, 'problems', rx, y, st.onoff(), d.on)
+  end)
+  if d.failed then gap(10); say(tr(d.failed), 13, 'danger') end
   local n = #d.list
   if n == 0 then
     gap(14)
-    say((d.said and d.said .. ' ' or '') .. (d.on and 'The list is empty.' or 'Recording is off.'), 14, 'ink')
+    say((d.said and tr(d.said) .. ' ' or '') .. (d.on and tr('The list is empty.') or tr('Recording is off.')), 14, 'ink')
     return rows
   end
-  rows[#rows + 1] = row(n == 1 and '1 problem' or n .. ' problems', d.said or 'The report is below the list', function(rx, y, clip)
-    local w1 = sbutton(clip, 'set-problems', rx, y, 'Copy report', { word = 'copy' }, true)
-    sbutton(clip, 'set-problems', rx - w1 - 8 * s, y, 'Delete all', { word = 'clear' })
-  end, 64, 260)
+  rows[#rows + 1] = row(trn('{n} problems', n), tr(d.said or phrase('The report is below the list')), function(rx, y, clip)
+    st.sbuttons(clip, rx, y, { { 'set-problems', tr('Copy report'), { word = 'copy' }, true }, { 'set-problems', tr('Delete all||problems'), { word = 'clear' } } })
+  end)
   -- up to 200 of them: worked out once for this list and width
   if not d.rows or d.rows_w ~= w or d.rows_s ~= s then
     local head = rows
@@ -2374,7 +2424,7 @@ function st.problem_rows()
       gap(18, true)
     end
     gap(6)
-    say('THE REPORT', 11, 'muted', { weight = 600 })
+    say(K.upper(tr('The report')), 11, 'muted', { weight = 600 })
     gap(6)
     for l in d.report:gmatch('([^\n]*)\n') do
       if l == '' then gap(10) else say(l, 11, 'ink', { mono = true }) end
@@ -2395,7 +2445,7 @@ local function section_rows(name)
     local cols = st.set_narrow and 2 or #THEMES
     local th_h = 40 + math.ceil(#THEMES / cols) * 98 + 4
     rows[#rows + 1] = { h = th_h, draw = function(x, y, w, clip)
-      txt(x, y + 22 * s, 'Theme', { size = 14, weight = 500, extra = clip })
+      txt(x, y + 22 * s, tr('Theme'), { size = 14, weight = 500, extra = clip })
       local tw = math.min(150 * s, (w - (cols - 1) * 12 * s) / cols)
       local ch = 86 * s
       for i, th in ipairs(THEMES) do
@@ -2428,61 +2478,65 @@ local function section_rows(name)
       end
       fill(rect(x, y + th_h * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
-    rows[#rows + 1] = row('Resume where you stopped', 'Reopening a file continues from the same moment, with the same tracks', onoff('resume'))
-    rows[#rows + 1] = row('Build the playlist from the folder', 'Opening one episode lines up the rest of its series', onoff('autoplaylist'))
-    rows[#rows + 1] = row('“Skip opening / ending” button', 'Shown briefly when an opening or ending starts', onoff('skip_button'))
-    rows[#rows + 1] = row('Recent files', 'Continue and Recent on the start screen', onoff('recents'))
+    rows[#rows + 1] = row(tr('Language'), nil, function(rx, y, clip)
+      local all = { { OPT.android and tr('Same as the phone||language') or tr('Same as Windows||language'), '' } }
+      for i, n in ipairs(K.words.NAMES) do all[i + 1] = { n[2], n[1], n[1] } end
+      seg(clip, 'lang', rx, y, all, K.words.known(cfg.lang) and cfg.lang or '')
+    end)
+    rows[#rows + 1] = row(tr('Resume where you stopped'), tr('Reopening a file continues from the same moment, with the same tracks'), onoff('resume'))
+    rows[#rows + 1] = row(tr('Build the playlist from the folder'), tr('Opening one episode lines up the rest of its series'), onoff('autoplaylist'))
+    rows[#rows + 1] = row(tr('“Skip opening / ending” button'), tr('Shown briefly when an opening or ending starts'), onoff('skip_button'))
+    rows[#rows + 1] = row(tr('Recent files'), tr('Continue and Recent on the start screen'), onoff('recents'))
     if recent[1] and not recent[1].hide then -- nothing to clear: no row
-      rows[#rows + 1] = row('Clear recent files', 'Empties the start screen · watched marks and resume positions stay',
-        function(rx, y, clip) sbutton(clip, 'set-clear-recent', rx, y, 'Clear') end, 64, 110)
+      rows[#rows + 1] = row(tr('Clear recent files'), tr('Empties the start screen · watched marks and resume positions stay'),
+        function(rx, y, clip) sbutton(clip, 'set-clear-recent', rx, y, tr('Clear||a list, to empty it')) end)
     end
-    rows[#rows + 1] = row('Back up Continue watching before Clear', 'Clear keeps a copy under Previous · Off clears it for good', onoff('cw_backup'))
+    rows[#rows + 1] = row(tr('Back up Continue watching before Clear'), tr('Clear keeps a copy under Previous · Off clears it for good'), onoff('cw_backup'))
     if not OPT.android then -- windows, always-on-top and screenshot keys are desktop things
-      rows[#rows + 1] = row('Window', 'Remembers the size and position, and whether it was maximized. It never opens minimized. Fullscreen is always manual.', nil)
-      rows[#rows + 1] = row('Always on top', 'Keeps Dōga above other windows · ' .. hotkey_label('ontop'), onoff('ontop'))
-      rows[#rows + 1] = row('Screenshots', hotkey_label('shot') .. ' saves the exact frame · ' .. hotkey_label('shot-subs') .. ' includes subtitles · Pictures › Dōga',
-        function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, 'Open folder') end, 64, 150)
+      rows[#rows + 1] = row(tr('Window||of Dōga'), tr('Remembers the size and position, and whether it was maximized. It never opens minimized. Fullscreen is always manual.'), nil)
+      rows[#rows + 1] = row(tr('Always on top'), tr('Keeps Dōga above other windows') .. (hotkey_label('ontop') ~= '' and ' · ' .. hotkey_label('ontop') or ''), onoff('ontop'))
+      rows[#rows + 1] = row(tr('Screenshots'), tr('{key} saves the exact frame · {key2} includes subtitles · Pictures › Dōga', { key = st.key('shot'), key2 = st.key('shot-subs') }),
+        function(rx, y, clip) sbutton(clip, 'set-open-shots', rx, y, tr('Open folder')) end)
       if OPT.explorer ~= 'none' then
-        rows[#rows + 1] = row('Pictures of videos in Explorer', 'For the kinds Windows shows none for: .flv, .f4v, .rmvb, .mxf and .divx',
-          function(rx, y, clip) seg(clip, 'explorer', rx, y, ONOFF, OPT.explorer == 'on') end, 64, 100)
+        rows[#rows + 1] = row(tr('Pictures of videos in Explorer'), tr('For the kinds Windows shows none for: .flv, .f4v, .rmvb, .mxf and .divx'),
+          function(rx, y, clip) seg(clip, 'explorer', rx, y, st.onoff(), OPT.explorer == 'on') end)
       end
     end
   elseif name == 'Playback' then
-    rows[#rows + 1] = row('Seek step', 'How far ← and → jump', function(rx, y, clip)
-      seg(clip, 'seek_step', rx, y, { { '3s', 3 }, { '5s', 5 }, { '10s', 10 }, { '15s', 15 }, { '30s', 30 } }, cfg.seek_step)
+    rows[#rows + 1] = row(tr('Seek step'), tr('How far ← and → jump'), function(rx, y, clip)
+      seg(clip, 'seek_step', rx, y, st.numbers('{n}s||seconds', { 3, 5, 10, 15, 30 }), cfg.seek_step)
     end)
-    rows[#rows + 1] = row('Hardware decoding', 'Lighter on the CPU; the picture is identical either way', onoff('hwdec'))
+    rows[#rows + 1] = row(tr('Hardware decoding'), tr('Lighter on the CPU; the picture is identical either way'), onoff('hwdec'))
     rows[#rows + 1] = lang_line('audio')
     rows[#rows + 1] = lang_line('sub')
-    rows[#rows + 1] = row('Same tracks for a whole series', 'The audio and subtitles you pick follow to the next episodes', onoff('series_tracks'))
+    rows[#rows + 1] = row(tr('Same tracks for a whole series'), tr('The audio and subtitles you pick follow to the next episodes'), onoff('series_tracks'))
     if not OPT.android then
-      rows[#rows + 1] = row('Web streams', cfg.web_streams
-        and 'Dōga asks before the first stream. Sites can see your IP address and redirect to your home network.'
-        or 'Allow web streams in playlists you open. Dōga will ask before connecting.', onoff('web_streams'))
+      rows[#rows + 1] = row(tr('Web streams'), cfg.web_streams
+        and tr('Dōga asks before the first stream. Sites can see your IP address and redirect to your home network.')
+        or tr('Allow web streams in playlists you open. Dōga will ask before connecting.'), onoff('web_streams'))
     end
   elseif name == 'Subtitles' then
-    rows[#rows + 1] = row('Size', 'Scales plain and styled subtitles alike', function(rx, y, clip)
-      seg(clip, 'sub_scale', rx, y, { { '80%', 0.8 }, { '90%', 0.9 }, { '100%', 1.0 }, { '115%', 1.15 }, { '130%', 1.3 } }, cfg.sub_scale)
+    rows[#rows + 1] = row(tr('Size||of subtitles'), tr('Scales plain and styled subtitles alike'), function(rx, y, clip)
+      seg(clip, 'sub_scale', rx, y, st.numbers('{n}%', { 80, 90, 100, 115, 130 }, 100), cfg.sub_scale)
     end)
-    rows[#rows + 1] = row('Move above the controls', 'Dialogue steps up while the bar is showing; signs never move', onoff('lift_subs'))
+    rows[#rows + 1] = row(tr('Move above the controls'), tr('Dialogue steps up while the bar is showing; signs never move'), onoff('lift_subs'))
     if OPT.android and st.files ~= nil then
-      rows[#rows + 1] = row('Subtitle files from other apps', st.files and 'Allowed · .ass, .vtt and the rest load like .srt'
-        or 'Android lets Dōga read only the .srt files other apps saved. Allow file access to load .ass, .vtt and the rest too.',
-        function(rx, y, clip) sbutton(clip, 'set-files', rx, y, st.files and 'Change' or 'Allow') end, 64, 150)
+      rows[#rows + 1] = row(tr('Subtitle files from other apps'), st.files and tr('Allowed · .ass, .vtt and the rest load like .srt')
+        or tr('Android lets Dōga read only the .srt files other apps saved. Allow file access to load .ass, .vtt and the rest too.'),
+        function(rx, y, clip) sbutton(clip, 'set-files', rx, y, st.files and tr('Change') or tr('Allow||access to files')) end)
     end
   elseif name == 'Audio' then
-    rows[#rows + 1] = row('Volume on launch', 'Remember your last volume, or always start at 100%', function(rx, y, clip)
-      seg(clip, 'volume_mode', rx, y, { { 'Remember', 'remember' }, { 'Always 100%', 'reset' } }, cfg.volume_mode)
-    end, 64, 320)
-    rows[#rows + 1] = row('Audio delay  ' .. delay_text(cfg.audio_delay),
-      'For Bluetooth headphones or out-of-sync files · ' .. hotkey_label('audio-minus') .. ' / ' .. hotkey_label('audio-plus'),
+    rows[#rows + 1] = row(tr('Volume on launch'), tr('Remember your last volume, or always start at 100%'), function(rx, y, clip)
+      seg(clip, 'volume_mode', rx, y, { { tr('Remember||the volume'), 'remember' }, { tr('Always 100%'), 'reset' } }, cfg.volume_mode)
+    end)
+    rows[#rows + 1] = row(tr('Audio delay') .. '  ' .. delay_text(cfg.audio_delay),
+      tr('For Bluetooth headphones or out-of-sync files · {key} / {key2}', { key = st.key('audio-minus'), key2 = st.key('audio-plus') }),
       function(rx, y, clip)
-        local w1 = sbutton(clip, 'set-adelay', rx, y, 'Reset', { d = 0 })
-        local w2 = sbutton(clip, 'set-adelay', rx - w1 - 8 * s, y, '+50 ms', { d = 0.05 })
-        sbutton(clip, 'set-adelay', rx - w1 - w2 - 16 * s, y, '−50 ms', { d = -0.05 })
-      end, 64, 300)
+        st.sbuttons(clip, rx, y, { { 'set-adelay', tr('Reset||back to 0'), { d = 0 } }, { 'set-adelay', tr('{n} ms||milliseconds', { n = '+50' }), { d = 0.05 } },
+          { 'set-adelay', tr('{n} ms||milliseconds', { n = '−50' }), { d = -0.05 } } })
+      end)
     rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
-      txt(x, y + 26 * s, 'OUTPUT DEVICE', { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
+      txt(x, y + 26 * s, K.upper(tr('Output device')), { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
     end }
     local cur = mp.get_property('audio-device') or 'auto'
     local devices = {}
@@ -2495,29 +2549,31 @@ local function section_rows(name)
         local on = d.name == cur
         if on or within(x, y, w, 40 * s) then fill(rect(x - 8 * s, y, w + 16 * s, 40 * s), T.surface2, 0, clip) end
         if on then fill(diamond(x + 8 * s, y + 20 * s, 5 * s), T.accent, 0, clip) end
-        txt(x + 26 * s, y + 20 * s, fit(d.name == 'auto' and 'System default' or (d.description or d.name), w - 40 * s, 14 * s),
+        txt(x + 26 * s, y + 20 * s, fit(d.name == 'auto' and tr('System default||sound device') or (d.description or d.name), w - 40 * s, 14 * s),
           { size = 14, color = on and T.accentBright or T.ink, extra = clip })
         zone('set-device', x - 8 * s, y, w + 16 * s, 40 * s, { name = d.name })
       end }
     end
   elseif name == 'Mouse' then
-    local what = { { 'Nothing', 'none' }, { 'Play / pause', 'pause' }, { 'Fullscreen', 'full' } }
+    local what = { { tr('Nothing||a click does'), 'none' }, { tr('Play / pause'), 'pause' }, { tr('Fullscreen'), 'full' } }
     local function choice(key, opts) return function(rx, y, clip) seg(clip, key, rx, y, opts, cfg[key]) end end
     rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
-      txt(x, y + 26 * s, 'ON THE PICTURE', { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
+      txt(x, y + 26 * s, K.upper(tr('On the picture')), { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
     end }
-    rows[#rows + 1] = row('One click', cfg.click_one ~= 'none' and cfg.click_two ~= 'none' and 'Waits a moment, in case it becomes a double-click' or 'A single click',
-      choice('click_one', what), 64, 320)
-    rows[#rows + 1] = row('Double-click', 'Two quick clicks', choice('click_two', what), 64, 320)
-    rows[#rows + 1] = row('Middle click', 'Pressing the wheel', choice('click_mid', { what[1], what[2], what[3], { 'Mute', 'mute' } }), 64, 380)
-    rows[#rows + 1] = row('Right-click', 'Opens the menu', nil)
-    rows[#rows + 1] = row('Wheel', 'Volume up and down', nil)
-    local function key(id) local k = hotkey_label(id); return k == '' and '—' or k end
-    rows[#rows + 1] = row('On the keyboard', key('pause') .. ' plays and pauses · ' .. key('full') .. ' is fullscreen · change them under Hotkeys', nil)
+    rows[#rows + 1] = row(tr('One click'), cfg.click_one ~= 'none' and cfg.click_two ~= 'none' and tr('Waits a moment, in case it becomes a double-click') or tr('A single click'),
+      choice('click_one', what))
+    rows[#rows + 1] = row(tr('Double-click'), tr('Two quick clicks'), choice('click_two', what))
+    rows[#rows + 1] = row(tr('Middle click'), tr('Pressing the wheel'), choice('click_mid', { what[1], what[2], what[3], { tr('Mute'), 'mute' } }))
+    rows[#rows + 1] = row(tr('Right-click'), tr('Opens the menu'), nil)
+    rows[#rows + 1] = row(tr('Wheel||of the mouse'), tr('Volume up and down'), nil)
+    rows[#rows + 1] = row(tr('On the keyboard'), tr('{key} plays and pauses · {key2} is fullscreen · change them under Hotkeys', { key = st.key('pause'), key2 = st.key('full') }), nil)
   elseif name == 'Hotkeys' then
-    rows[#rows + 1] = { h = 52, draw = function(x, y, w, clip)
-      txt(x, y + 18 * s, 'Click a key, then press the new one. Esc cancels.', { size = 12, color = T.muted, extra = clip })
-      sbutton(clip, 'set-keys-reset', x + w, y + 2 * s, 'Reset all')
+    local reset = tr('Reset all||hotkeys')
+    local rw = text_w(reset, 13 * s) + 32 * s
+    local lines = wrap(tr('Click a key, then press the new one. Esc cancels.'), st.set_w - rw - 24 * s, 12 * s, 4)
+    rows[#rows + 1] = { h = math.max(52, 34 + 18 * #lines), draw = function(x, y, w, clip)
+      for i, l in ipairs(lines) do txt(x, y + 18 * i * s, l, { size = 12, color = T.muted, extra = clip }) end
+      sbutton(clip, 'set-keys-reset', x + w, y + 2 * s, reset)
     end }
     for _, h in ipairs(HOTKEYS) do
       rows[#rows + 1] = { h = 44, draw = function(x, y, w, clip)
@@ -2525,50 +2581,54 @@ local function section_rows(name)
         local k = key_of(h)
         local custom = cfg.keys[h.id] ~= nil
         if within(x, y, w, 44 * s) or waiting then fill(rect(x - 8 * s, y, w + 16 * s, 44 * s), T.surface2, 0, clip) end
-        txt(x, y + 22 * s, h.label, { size = 14, extra = clip })
-        local label = waiting and 'Press a key…' or key_label(k)
+        local label = waiting and tr('Press a key…') or key_label(k)
         local kw = text_w(label, 13 * s) + 24 * s
         local kx = x + w - kw
+        local changed = custom and not waiting and tr('changed||hotkey') or nil
+        local room = kx - x - 12 * s - (changed and text_w(changed, 11 * s) + 12 * s or 0)
+        local lines = wrap(tr(h.label), room, 14 * s, 2)
+        for i, l in ipairs(lines) do txt(x, y + (22 + 18 * (i - 1) - 9 * (#lines - 1)) * s, l, { size = 14, extra = clip }) end
         fill(cut(kx, y + 7 * s, kw, 30 * s, 4 * s), waiting and T.accent or T.surface1, 0, clip)
         stroke(cut(kx, y + 7 * s, kw, 30 * s, 4 * s), waiting and T.accent or (custom and T.accent or T.lineStrong), 1 * s, 0, clip)
         txt(kx + kw / 2, y + 22 * s, label, { size = 13, weight = 600, an = 5, color = waiting and T.onAccent or (k == '' and T.faint or T.ink), extra = clip })
-        if custom and not waiting then txt(kx - 12 * s, y + 22 * s, 'changed', { size = 11, an = 6, color = T.accent, extra = clip }) end
+        if changed then txt(kx - 12 * s, y + 22 * s, changed, { size = 11, an = 6, color = T.accent, extra = clip }) end
         zone('set-key', x - 8 * s, y, w + 16 * s, 44 * s, { id = h.id })
       end }
     end
   elseif name == 'About' then
     rows[#rows + 1] = { h = 132, draw = function(x, y, w, clip)
-      txt(x, y + 76 * s, 'Dōga', { size = 48, weight = 600, an = 1, extra = clip })
-      txt(x + text_w('Dōga', 48 * s) + 16 * s, y + 70 * s, 'v' .. OPT.version, { size = 14, mono = true, an = 1, color = T.accentBright, extra = clip })
-      txt(x, y + 102 * s, 'Plays the file exactly as it was made.', { size = 14, color = T.muted, extra = clip })
+      txt(x, y + 76 * s, 'Dōga', { size = 48, weight = 600, brand = true, an = 1, extra = clip })
+      txt(x + text_w('Dōga', 48 * s, false, true) + 16 * s, y + 70 * s, 'v' .. OPT.version, { size = 14, mono = true, an = 1, color = T.accentBright, extra = clip })
+      txt(x, y + 102 * s, tr('Plays the file exactly as it was made.'), { size = 14, color = T.muted, extra = clip })
       fill(rect(x, y + 132 * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
     do
-      local status = st.update_status or (st.update and ('Version ' .. st.update.version .. ' is available') or 'Checks GitHub daily')
-      rows[#rows + 1] = row('Updates', status, function(rx, y, clip)
-        local bw
-        if st.update then
-          bw = sbutton(clip, 'update', rx, y, 'Update to ' .. st.update.version, nil, true)
-        else
-          bw = sbutton(clip, 'set-check-now', rx, y, 'Check now')
-        end
-        seg(clip, 'updates', rx - bw - 16 * s, y, { { 'Daily', true }, { 'Never', false } }, cfg.updates)
-      end, 64, 400)
+      local status = st.update_status or st.update and tr('Version {version} is available', { version = st.update.version })
+        or cfg.updates and tr('Checks GitHub daily') or tr('Off · check by hand')
+      rows[#rows + 1] = row(tr('Updates'), status, function(rx, y, clip)
+        local days = { { tr('Daily||looks for updates'), true }, { tr('Never||looks for updates'), false } }
+        local bx = st.sbuttons(clip, rx, y, { st.update and { 'update', tr('Update to {version}', { version = st.update.version }), nil, true }
+          or { 'set-check-now', tr('Check now') } }) - 8 * s
+        local sw = 22 * s
+        for _, d in ipairs(days) do sw = sw + text_w(d[1], 13 * s) + 28 * s end
+        if rx - bx + sw > st.set_w then bx, y = rx, y + 40 * s end
+        seg(clip, 'updates', bx, y, days, cfg.updates)
+      end)
     end
-    rows[#rows + 1] = row('Engine', 'mpv ' .. (ENGINE.mpv or '') .. ' · FFmpeg ' .. (ENGINE.ffmpeg or '') .. ' · libplacebo (gpu-next, ' .. (OPT.android and 'OpenGL ES' or 'D3D11') .. ')', nil)
+    rows[#rows + 1] = row(tr('Engine||what Dōga plays with'), 'mpv ' .. (ENGINE.mpv or '') .. ' · FFmpeg ' .. (ENGINE.ffmpeg or '') .. ' · libplacebo (gpu-next, ' .. (OPT.android and 'OpenGL ES' or 'D3D11') .. ')', nil)
     if OPT.android then
-      rows[#rows + 1] = row('Your settings', 'Settings, resume positions and recent files stay on this phone', nil)
+      rows[#rows + 1] = row(tr('Your settings'), tr('Settings, resume positions and recent files stay on this phone'), nil)
     else
-      rows[#rows + 1] = row('Your settings', OPT.portable and 'Portable · kept in the data folder beside doga.exe'
-        or 'Settings, resume positions and recent files stay on this PC, in %APPDATA%\\Doga', function(rx, y, clip)
-        sbutton(clip, 'set-open-data', rx, y, 'Open folder')
-      end, 64, 150)
+      rows[#rows + 1] = row(tr('Your settings'), OPT.portable and tr('Portable · kept in the data folder beside doga.exe')
+        or tr('Settings, resume positions and recent files stay on this PC, in {folder}', { folder = '%APPDATA%\\Doga' }), function(rx, y, clip)
+        sbutton(clip, 'set-open-data', rx, y, tr('Open folder'))
+      end)
     end
-    rows[#rows + 1] = row('Free, made by invictus-1', "If you paid someone for it, the money didn't go to the people who made it", nil)
-    rows[#rows + 1] = row('Source & licenses', 'GPLv3 + terms, no warranty · uses libmpv', function(rx, y, clip)
-      local w1 = sbutton(clip, 'set-open-url', rx, y, 'Licenses', { url = 'https://github.com/invictus-1/Doga#licence' })
-      sbutton(clip, 'set-open-url', rx - w1 - 8 * s, y, 'GitHub', { url = 'https://github.com/invictus-1/Doga' })
-    end, 64, 220)
+    rows[#rows + 1] = row(tr('Free, made by {name}', { name = 'invictus-1' }), tr('If you paid someone for it, the money didn’t go to the people who made it'), nil)
+    rows[#rows + 1] = row(tr('Source & licenses'), tr('GPLv3 + terms, no warranty · uses libmpv'), function(rx, y, clip)
+      st.sbuttons(clip, rx, y, { { 'set-open-url', tr('Licenses'), { url = 'https://github.com/invictus-1/Doga#licence' } },
+        { 'set-open-url', 'GitHub', { url = 'https://github.com/invictus-1/Doga' } } })
+    end)
   end
   return rows
 end
@@ -2589,7 +2649,7 @@ local function draw_settings()
   kctx():trim(px, py, pw, ph, 10 * s)
   zone('set-panel', px, py, pw, ph)
   -- header
-  txt(px + 28 * s, py + 34 * s, 'Settings', { size = 20, weight = 600 })
+  txt(px + 28 * s, py + 34 * s, tr('Settings'), { size = 20, weight = 600 })
   local cx, cy = px + pw - 48 * s, py + 14 * s
   if within(cx, cy, 36 * s, 36 * s) then fill(rect(cx, cy, 36 * s, 36 * s), T.surface2) end
   icon('close', cx + 8 * s, cy + 8 * s, 20 * s, T.muted)
@@ -2606,7 +2666,7 @@ local function draw_settings()
     local on = S.section == name
     if on or within(nx, y, nw, 40 * s) then fill(rect(nx, y, nw, 40 * s), T.surface2) end
     if on then fill(diamond(nx + 16 * s, y + 20 * s, 4.5 * s), T.accent) end
-    txt(nx + 32 * s, y + 20 * s, name, { size = 14, weight = on and 600 or 400, color = on and T.accentBright or T.ink })
+    txt(nx + 32 * s, y + 20 * s, fit(tr(name), nw - 36 * s, 14 * s), { size = 14, weight = on and 600 or 400, color = on and T.accentBright or T.ink })
     zone('set-nav', nx, y, nw, 40 * s, { name = name })
   end
   -- content (scrolls, clipped)
@@ -2663,7 +2723,8 @@ local SET_ACT = {
     if id == 'problems' then st.ask_problems(v and 'on' or 'off'); return end
     if id == 'explorer' then mp.commandv('script-message-to', 'main', 'doga-explorer', v and 'on' or 'off'); return end
     cfg[id] = v
-    if id == 'updates' then st.update_status = v and 'Checks GitHub daily' or 'Off · check by hand' end
+    if id == 'updates' then st.update_status = nil end
+    if id == 'lang' then st.speak() end
     apply_cfg(); save_settings()
   end,
   ['set-device'] = function(z) cfg.audio_device = z.data.name; apply_cfg(); save_settings() end,
@@ -2675,9 +2736,9 @@ local SET_ACT = {
     st[key] = nil; mp.set_property(key, ''); save_settings()
   end,
   ['set-key'] = function(z) start_capture(z.data.id) end,
-  ['set-keys-reset'] = function() cfg.keys = {}; apply_keys(); save_settings(); osd('info', 'Hotkeys', 'back to the defaults') end,
+  ['set-keys-reset'] = function() cfg.keys = {}; apply_keys(); save_settings(); osd('info', tr('Hotkeys'), tr('back to the defaults||hotkeys')) end,
   ['set-check-now'] = function()
-    st.update_status = 'Checking…'
+    st.update_status = tr('Checking…')
     mp.commandv('script-message-to', 'main', 'doga-update-check')
   end,
   ['set-open-data'] = function() mp.commandv('script-message-to', 'main', 'doga-open-data') end,
@@ -2893,7 +2954,7 @@ end
 do
   local serial, pending = 0, nil
   local function refuse(why)
-    st.blocked = why or 'Network access was not allowed for this playlist.'
+    st.blocked = why or phrase('Network access was not allowed for this playlist.')
     mp.set_property('stream-open-filename', 'not-allowed://')
   end
   -- where a path really is: a file in an archive is where the archive is, with %5C and the like spelled out
@@ -2946,10 +3007,10 @@ do
     local choice, web = st.hand[list], st.web(path)
     if web and choice then
       if not cfg.web_streams then
-        return refuse('It plays from the internet. Settings › Playback › Web streams allows that.')
+        return refuse(phrase('It plays from the internet. Settings › Playback › Web streams allows that.'))
       end
     elseif st.leads_away(path, list) then
-      return refuse('It leads to another computer or website. Dōga only plays files.')
+      return refuse(phrase('It leads to another computer or website. Dōga only plays files.'))
     elseif not share(path) or (not web and st.same_server(path, list)) then
       return st.open_local(path, list)
     end
@@ -3043,7 +3104,7 @@ do
   local KEEP = 10 -- backups kept; the oldest goes when there are more
   local ROW, PW, PH = 72, 96, 54 -- row height and poster box, css px
   local ID0 = 8 -- overlay ids 8 to 11: the poster sheet (7 is the scrub preview, 63 the Library one)
-  local SORTS = { { 'recent', 'Last watched' }, { 'name', 'Name' }, { 'left', 'Time left' } }
+  local SORTS = { { 'recent', phrase('Last watched||order') }, { 'name', phrase('Name||order') }, { 'left', phrase('Time left||order') } }
   local shown = {}   -- overlay id → what it shows
   CW.ROW, CW.scroll, CW.gen = ROW, 0, 0
 
@@ -3095,7 +3156,7 @@ do
       while #b > KEEP do table.remove(b) end
       if not write_json(backups_path, b) then
         table.remove(b, 1)
-        osd('list', 'Continue watching', 'not cleared', 'the copy could not be saved')
+        osd('list', tr('Continue watching'), tr('not cleared'), tr('the copy could not be saved'))
         return
       end
     end
@@ -3104,7 +3165,7 @@ do
     CW.gen, CW.scroll = CW.gen + 1, 0
     write_json(recent_path, recent)
     refresh_continue()
-    osd('list', 'Continue watching', 'cleared', cfg.cw_backup and 'a copy is under Previous' or nil)
+    osd('list', tr('Continue watching'), tr('cleared||the list was emptied'), cfg.cw_backup and tr('a copy is under Previous') or nil)
   end
 
   -- Puts a backup's files back in the list and drops the backup. Files still in the recent list
@@ -3143,21 +3204,21 @@ do
     if not write_json(recent_path, recent) then
       for _, e in ipairs(hidden) do e.cw_hide = true end
       recent, st.cw_hide_path = before, hidden_path
-      osd('list', 'Continue watching', 'not brought back', 'the list could not be saved')
+      osd('list', tr('Continue watching'), tr('not brought back'), tr('the list could not be saved'))
       return
     end
     table.remove(CW.backups(), i)
     write_json(backups_path, CW.backups())
     CW.gen, CW.scroll = CW.gen + 1, 0
     refresh_continue()
-    osd('list', 'Continue watching', n == 1 and '1 video back' or (n .. ' videos back'))
+    osd('list', tr('Continue watching'), trn('{n} videos back', n))
   end
 
   function CW.forget(i)
     local b = table.remove(CW.backups(), i)
     if not write_json(backups_path, CW.backups()) then
       table.insert(CW.backups(), i, b)
-      osd('list', 'Continue watching', 'copy not deleted', 'the change could not be saved')
+      osd('list', tr('Continue watching'), tr('copy not deleted'), tr('the change could not be saved'))
     end
   end
 
@@ -3166,9 +3227,9 @@ do
     local s = st.s
     local items
     if kind == 'sort' then
-      items = { { header = 'SORT BY' } }
+      items = { { header = K.upper(tr('Sort by')) } }
       for _, o in ipairs(SORTS) do
-        items[#items + 1] = { label = o[2], radio = true, on = cfg.cw_sort == o[1], fn = function()
+        items[#items + 1] = { label = tr(o[2]), radio = true, on = cfg.cw_sort == o[1], fn = function()
           cfg.cw_sort, CW.scroll = o[1], 0
           save_settings()
         end }
@@ -3176,25 +3237,25 @@ do
     elseif kind == 'clear' then
       local n = #CW.list()
       items = {
-        { header = 'CLEAR CONTINUE WATCHING?' },
-        { label = cfg.cw_backup and 'A copy goes to Previous' or 'This can’t be undone', disabled = true },
+        { header = K.upper(tr('Clear Continue watching?')) },
+        { label = cfg.cw_backup and tr('A copy goes to Previous') or tr('This can’t be undone'), disabled = true },
         { sep = true },
-        { label = n == 1 and 'Clear 1 video' or ('Clear all ' .. n .. ' videos'), fn = CW.clear },
-        { label = 'Cancel', fn = function() end },
+        { label = trn('Clear all {n} videos', n), fn = CW.clear },
+        { label = tr('Cancel'), fn = function() end },
       }
     else
-      items = { { header = 'PREVIOUS LISTS' } }
+      items = { { header = K.upper(tr('Previous lists')) } }
       for i, b in ipairs(CW.backups()) do
         local n = type(b.items) == 'table' and #b.items or 0
         items[#items + 1] = {
-          label = os.date('%d %b, %H:%M', b.t or 0), value = n == 1 and '1 video' or (n .. ' videos'),
+          label = K.words.day(b.t or 0), value = trn('{n} videos', n),
           sub = function()
-            return { { label = 'Restore', fn = function() CW.restore(i) end }, { label = 'Delete', fn = function() CW.forget(i) end } }
+            return { { label = tr('Restore||an earlier list'), fn = function() CW.restore(i) end }, { label = tr('Delete||an earlier list'), fn = function() CW.forget(i) end } }
           end,
         }
       end
     end
-    st.cm = { x = z.x + z.w - CM_W * s, y = z.y + z.h, cw = kind, items = items }
+    st.cm = { x = z.x + z.w - st.cm_width(items, CM_W), y = z.y + z.h, cw = kind, items = items }
     if kind == 'sort' then st.cm.x = z.x end
   end
 
@@ -3262,7 +3323,7 @@ do
   -- small-caps link in the toolbar, right edge at rx; returns its left edge
   local function link(id, rx, cy, label)
     local s = st.s
-    local w = text_w(label, 11 * s) + 1.5 * #label
+    local w = text_w(label, 11 * s) + 1.5 * K.len(label)
     local zx, zy, zw, zh = rx - w - 6 * s, cy - 14 * s, w + 12 * s, 28 * s
     local on = within(zx, zy, zw, zh) or (st.cm and st.cm.cw == id:sub(4))
     txt(rx, cy, label, { size = 11, weight = 600, an = 6, color = on and T.ink or T.muted, extra = '\\fsp1.5' })
@@ -3272,8 +3333,8 @@ do
 
   function CW.footer()
     local n = #CW.list()
-    if n == 0 then return 'Nothing to continue', 'Files you stop partway show up here' end
-    return (n == 1 and '1 video' or (n .. ' videos')) .. ' stopped partway', (OPT.android and 'Tap' or 'Click') .. ' one to pick up where you left off'
+    if n == 0 then return tr('Nothing to continue'), tr('Files you stop partway show up here') end
+    return trn('{n} videos stopped partway', n), OPT.android and tr('Tap one to pick up where you left off') or tr('Click one to pick up where you left off')
   end
 
   function CW.draw(x0, pw, top, bottom)
@@ -3285,21 +3346,21 @@ do
     do
       local cur = SORTS[1][2]
       for _, o in ipairs(SORTS) do if o[1] == cfg.cw_sort then cur = o[2] end end
-      local label = cur:upper()
+      local label, sort = K.upper(tr(cur)), K.upper(tr('Sort||order of a list'))
       local lx = x0 + 16 * s
-      local w1 = text_w('SORT', 11 * s) + 6
-      local w2 = text_w(label, 11 * s) + 1.5 * #label
+      local w1 = text_w(sort, 11 * s) + 1.5 * K.len(sort)
+      local w2 = text_w(label, 11 * s) + 1.5 * K.len(label)
       local zx, zy, zw, zh = lx - 6 * s, cy - 14 * s, w1 + 8 * s + w2 + 26 * s, 28 * s
       local on = within(zx, zy, zw, zh) or (st.cm and st.cm.cw == 'sort')
-      txt(lx, cy, 'SORT', { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
+      txt(lx, cy, sort, { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
       txt(lx + w1 + 8 * s, cy, label, { size = 11, weight = 600, color = on and T.accentBright or T.ink, extra = '\\fsp1.5' })
       local cx = lx + w1 + 8 * s + w2 + 10 * s
       stroke(poly({ cx - 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s, cx + 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s }), on and T.accentBright or T.muted, 1.5 * s)
       zone('cw-sort', zx, zy, zw, zh)
     end
     local rx = x0 + pw - 16 * s
-    if n > 0 then rx = link('cw-clear', rx, cy, 'CLEAR') - 20 * s end
-    if #CW.backups() > 0 then link('cw-prev', rx, cy, 'PREVIOUS') end
+    if n > 0 then rx = link('cw-clear', rx, cy, K.upper(tr('Clear||a list, to empty it'))) - 20 * s end
+    if #CW.backups() > 0 then link('cw-prev', rx, cy, K.upper(tr('Previous||earlier lists'))) end
     fill(rect(x0, top + 40 * s, pw, 1 * s), T.line)
     -- rows
     local ly = top + 44 * s
@@ -3329,9 +3390,9 @@ do
         local tx = px + bw + 12 * s
         local tw = x0 + pw - 16 * s - tx
         txt(tx, y + 18 * s, fit(clean_title(e.path), tw, 14 * s), { size = 14, extra = clip })
-        txt(tx, y + 38 * s, (cur and 'NOW · ' or '') .. short_time(pos) .. ' / ' .. short_time(dur),
+        txt(tx, y + 38 * s, (cur and K.upper(tr('Now||this video is playing')) .. ' · ' or '') .. short_time(pos) .. ' / ' .. short_time(dur),
           { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = clip })
-        txt(tx, y + 56 * s, short_time(dur - pos) .. ' left', { size = 12, color = T.muted, extra = clip })
+        txt(tx, y + 56 * s, tr('{time} left', { time = short_time(dur - pos) }), { size = 12, color = T.muted, extra = clip })
         zone('cw-row', x0, vy0, pw, vy1 - vy0, { path = e.path })
         CW.moment(e.path, pos, cur)
       end
@@ -3434,10 +3495,11 @@ end
   local found  -- by folder: { ok, files } from the last scan
   local memo, groups = {}, nil
   local function host(...) mp.commandv('script-message-to', 'main', ...) end
-  local function count(n) return n == 1 and '1 video' or (n .. ' videos') end
+  local function count(n) return trn('{n} videos', n) end
 
   -- what the Library lists has changed: work it out again at the next draw
   local function regroup() groups, L.gen = nil, (L.gen or 0) + 1 end
+  L.regroup = regroup
   local function load_found()
     found, memo = {}, {}
     regroup()
@@ -3471,7 +3533,7 @@ end
   mp.register_script_message('doga-lib-done', function(state)
     L.scanning = nil
     if state == 'ok' then load_found()
-    else osd('open', 'Library', 'the scan couldn’t be saved', nil, { off = true }) end
+    else osd('open', tr('Library'), tr('the scan couldn’t be saved'), nil, { off = true }) end
     if L.on then request_render() end
   end)
 
@@ -3530,8 +3592,8 @@ end
     L.scroll = 0
   end
   ------------------------------------------------------------------ what the Library lists
-  local SORTS = { { 'folder', 'Folder' }, { 'name', 'Name' }, { 'new', 'Newest' }, { 'last', 'Last watched' } }
-  local STATUS = { { 'new', 'Not started' }, { 'part', 'Started' }, { 'seen', 'Watched' } }
+  local SORTS = { { 'folder', phrase('Folder||order') }, { 'name', 'Name||order' }, { 'new', phrase('Newest||order') }, { 'last', 'Last watched||order' } }
+  local STATUS = { { 'new', phrase('Not started||video') }, { 'part', phrase('Started||video') }, { 'seen', phrase('Watched') } }
   -- The choices, kept in the settings: sort; dirs, types and status as sets of what to show (an
   -- empty one shows all); closed, the folders closed at their heading.
   -- (An empty table read from JSON stays a list for good and would lose its names when saved, so
@@ -3576,7 +3638,7 @@ end
     end
     for e, n in pairs(count_of.types) do table.insert(groups.has.types, { e, e, n }) end
     table.sort(groups.has.types, function(a, b) return a[3] > b[3] or a[3] == b[3] and a[1] < b[1] end)
-    for i, e in ipairs(STATUS) do groups.has.status[i] = { e[1], e[2], count_of.status[e[1]] or 0 } end
+    for i, e in ipairs(STATUS) do groups.has.status[i] = { e[1], tr(e[2]), count_of.status[e[1]] or 0 } end
     for k, list in pairs(groups.has) do
       local names
       for _, e in ipairs(list) do if o[k][e[1]] then names = names or {}; names[#names + 1] = e[2] end end
@@ -3634,14 +3696,14 @@ end
     local function build()
       local o, items = opt(), {}
       if kind == 'sort' then
-        items[1] = { header = 'SORT BY' }
+        items[1] = { header = K.upper(tr('Sort by')) }
         for _, e in ipairs(SORTS) do
-          items[#items + 1] = { label = e[2], radio = true, on = o.sort == e[1], fn = function() o.sort = e[1]; chosen() end }
+          items[#items + 1] = { label = tr(e[2]), radio = true, on = o.sort == e[1], fn = function() o.sort = e[1]; chosen() end }
         end
         return items
       end
       local has, sel = all_groups().has[kind], groups.sel[kind]
-      items[1] = { label = kind == 'dirs' and 'All directories' or kind == 'types' and 'All types' or 'All videos',
+      items[1] = { label = kind == 'dirs' and tr('All directories') or kind == 'types' and tr('All types||of files') or tr('All videos'),
         radio = true, on = not sel, keep = true, fn = function() o[kind] = {}; chosen() end }
       items[2] = { sep = true }
       for _, e in ipairs(has) do
@@ -3655,8 +3717,8 @@ end
       end
       if kind == 'dirs' and o.sort == 'folder' then
         items[#items + 1] = { sep = true }
-        items[#items + 1] = { label = 'Close all folders', fn = function() close_all(true) end }
-        items[#items + 1] = { label = 'Open all folders', fn = function() close_all(false) end }
+        items[#items + 1] = { label = tr('Close all folders'), fn = function() close_all(true) end }
+        items[#items + 1] = { label = tr('Open all folders'), fn = function() close_all(false) end }
       end
       return items
     end
@@ -3664,13 +3726,13 @@ end
   end
 
   local function save_dirs()
-    if not write_json(dirs_path, dirs) then osd('open', 'Directories', 'could not be saved', 'the change lasts until Dōga closes') end
+    if not write_json(dirs_path, dirs) then osd('open', tr('Directories'), tr('could not be saved'), tr('the change lasts until Dōga closes')) end
   end
   local function add(path, name)
     load()
     if #path > 3 and path:sub(-1) == SEP then path = path:sub(1, -2) end
     for _, d in ipairs(dirs) do
-      if d.path == path then osd('open', 'Directories', 'already there', name); return end
+      if d.path == path then osd('open', tr('Directories'), tr('already there||folder'), name); return end
     end
     dirs[#dirs + 1] = { path = path, name = name }
     save_dirs()
@@ -3682,17 +3744,17 @@ end
   end)
   function L.remove_menu(it, x, y)
     st.cm = { x = x, y = y, items = {
-      { header = 'REMOVE FROM DIRECTORIES?' },
-      { label = 'The videos stay where they are', disabled = true },
+      { header = K.upper(tr('Remove from Directories?')) },
+      { label = tr('The videos stay where they are'), disabled = true },
       { sep = true },
-      { label = 'Remove', fn = function()
+      { label = tr('Remove'), fn = function()
         for i = #dirs, 1, -1 do if dirs[i].path == it.path then table.remove(dirs, i) end end
         opt().dirs[it.path] = nil
         regroup()
         save_dirs()
         L.scan()
       end },
-      { label = 'Cancel', fn = function() end },
+      { label = tr('Cancel'), fn = function() end },
     } }
   end
 
@@ -3745,7 +3807,7 @@ end
     ['lib-add'] = function()
       if not OPT.android then host('doga-lib-add'); return end
       allowed(function()
-        if #L.vols == 1 then browse(L.vols[1].path, L.vols[1].name) else browse(nil, 'Storage') end
+        if #L.vols == 1 then browse(L.vols[1].path, L.vols[1].name) else browse(nil, tr('Storage||of the phone')) end
       end)
     end,
     ['lib-all'] = function()
@@ -3878,7 +3940,7 @@ end
     if cur and st.dur > 0 then pos, dur = st.pos, st.dur end
     local part = not seen and pos > 5 and dur > 0 and math.min(1, pos / dur) or nil
     local times = short_time(pos) .. ' / ' .. short_time(dur)
-    local meta = cur and 'NOW · ' .. times or seen and 'Watched' or part and times or (path:match('%.(%w+)$') or ''):upper()
+    local meta = cur and K.upper(tr('Now||this video is playing')) .. ' · ' .. times or seen and tr('Watched') or part and times or (path:match('%.(%w+)$') or ''):upper()
     return cur, seen, part, meta, part and math.floor(pos) or -10
   end
   local function tick(x, y, clip)
@@ -3895,12 +3957,12 @@ end
     local pad, gap, bh = (narrow and 9 or 12) * s, (narrow and 6 or 8) * s, 30 * s
     local x, by = (narrow and 12 or 24) * s, y + (h - 30 * s) / 2
     local sort
-    for _, e in ipairs(SORTS) do if e[1] == o.sort then sort = e[2] end end
+    for _, e in ipairs(SORTS) do if e[1] == o.sort then sort = tr(e[2]) end end
     local any = false
-    for _, b in ipairs({ { 'sort', 'Sort' }, { 'dirs', 'Directories' }, { 'types', 'Type' }, { 'status', 'Status' } }) do
+    for _, b in ipairs({ { 'sort', tr('Sort||order of a list') }, { 'dirs', tr('Directories') }, { 'types', tr('Type||of files') }, { 'status', tr('Status||watched or not') } }) do
       local kind, label, p = b[1], b[2], sel[b[1]]
       any = any or p ~= nil
-      if not narrow then label = kind == 'sort' and 'Sort: ' .. sort or p and fit(table.concat(p, ', '), 170 * s, 13 * s) or label end
+      if not narrow then label = kind == 'sort' and tr('Sort: {order}', { order = sort }) or p and fit(table.concat(p, ', '), 170 * s, 13 * s) or label end
       local tw = text_w(label, 13 * s)
       local w = tw + 2 * pad + 13 * s
       local on = p or kind == 'sort' and o.sort ~= 'folder'
@@ -3914,7 +3976,7 @@ end
       x = x + w + gap
     end
     if not any then return end
-    local label = not narrow and 'Show all' or nil
+    local label = not narrow and tr('Show all||videos') or nil
     local w = label and text_w(label, 13 * s) + 32 * s or 28 * s
     if x + w > W - 4 * s then return end -- each menu's first line does it too
     local col = not st.cm and within(x, y, w, h) and T.ink or T.muted
@@ -4075,7 +4137,7 @@ end
           else
             stroke(poly({ tr + 14 * s, cy - 5 * s, tr + 19 * s, cy, tr + 14 * s, cy + 5 * s, tr + 19 * s, cy }), T.muted, 1.5 * s, 0, a.clip)
           end
-          meta = it.gone and 'Can’t be reached right now' or it.n and count(it.n) or nil
+          meta = it.gone and tr('Can’t be reached right now') or it.n and count(it.n) or nil
           if it.kind == 'root' then meta = (meta and meta .. ' · ' or '') .. it.path end
           txt(tx, y + (meta and 26 or 36) * s, fit(it.name, tr - tx, 14 * s), { size = 14, weight = 500, extra = a.clip })
           if meta then txt(tx, y + 47 * s, fit(meta, tr - tx, 12 * s), { size = 12, color = T.muted, extra = a.clip }) end
@@ -4115,9 +4177,9 @@ end
     local at = not pick and L.tab == 'directories' and L.stack[#L.stack] or nil
     local items, title, sub
     if pick then
-      items, title = pick.items or {}, pick.path and pick.name or 'Add a directory'
-      sub = not pick.path and 'Where is it?' or not pick.items and ''
-        or (pick.videos or 0) > 0 and (count(pick.videos) .. ' here') or 'Open a folder, or add this one'
+      items, title = pick.items or {}, pick.path and pick.name or tr('Add a directory')
+      sub = not pick.path and tr('Where is it?||the folder to add') or not pick.items and ''
+        or (pick.videos or 0) > 0 and trn('{n} videos here', pick.videos) or tr('Open a folder, or add this one')
     elseif at then
       local v = inside(at.root, at.dir)
       items, title, sub = v.items, at.name, count(v.n)
@@ -4128,10 +4190,10 @@ end
         items[i] = { kind = 'root', name = d.name or basename(d.path), path = d.path, n = f and #f.files, gone = f and not f.ok }
       end
       local g = all_groups()
-      sub = #dirs == 0 and 'Your own folders, all in one place'
-        or L.tab == 'library' and g.n < g.total and (g.n .. ' of ' .. count(g.total)) or count(g.total)
+      sub = #dirs == 0 and tr('Your own folders, all in one place')
+        or L.tab == 'library' and g.n < g.total and trn('{part} of {n} videos', g.total, { part = g.n }) or count(g.total)
     end
-    if L.scanning and not pick then sub = L.scanning > 0 and ('Scanning… ' .. L.scanning .. ' found') or 'Scanning…' end
+    if L.scanning and not pick then sub = L.scanning > 0 and trn('Scanning… {n} found', L.scanning) or tr('Scanning…') end
 
     -- header: back, the two tabs (or the folder's name), what can be done here
     fill(rect(0, 0, W, HEAD * s), T.surface1)
@@ -4140,12 +4202,19 @@ end
     local ax, ay = 28 * s, 32 * s
     stroke(poly({ ax + 3 * s, ay - 7 * s, ax - 4 * s, ay, ax + 3 * s, ay + 7 * s, ax - 4 * s, ay }), T.ink, 1.75 * s)
     zone('lib-up', 0, 0, 52 * s, HEAD * s)
-    local rx = W - 16 * s
+    local rx, by = W - 16 * s, 16 * s
+    -- the two buttons go under the header where the tabs leave them no room (a phone held upright)
+    if not pick and not at and #dirs > 0 then
+      local px = W < 600 * s and 15 or 18
+      local need = text_w(tr('Library') .. tr('Directories'), px * s) + text_w(tr('Add||a folder') .. tr('Scan||folders for videos'), 13 * s) + (56 + 32 + 20 + 64 + 32) * s
+      if need > W then by = HEAD * s + 8 * s end
+    end
     if pick then
-      if pick.path then rx = rx - sbutton('', 'lib-here', rx, 16 * s, 'Add this folder', nil, true) - 12 * s end
+      if pick.path then rx = rx - sbutton('', 'lib-here', rx, 16 * s, tr('Add this folder'), nil, true) - 12 * s end
     elseif #dirs > 0 then
-      if not at then rx = rx - sbutton('', 'lib-add', rx, 16 * s, 'Add', nil, true) - 8 * s end
-      rx = rx - sbutton('', 'lib-scan', rx, 16 * s, 'Scan') - 12 * s
+      if not at then rx = rx - sbutton('', 'lib-add', rx, by, tr('Add||a folder'), nil, true) - 8 * s end
+      rx = rx - sbutton('', 'lib-scan', rx, by, tr('Scan||folders for videos')) - 12 * s
+      if by > HEAD * s then rx = W - 16 * s end
     end
     local tx = 56 * s
     if title then
@@ -4153,7 +4222,7 @@ end
       tx = tx + text_w(title, 18 * s)
     else
       local px = W < 600 * s and 15 or 18
-      for _, tb in ipairs({ { 'library', 'Library' }, { 'directories', 'Directories' } }) do
+      for _, tb in ipairs({ { 'library', tr('Library') }, { 'directories', tr('Directories') } }) do
         local on = L.tab == tb[1]
         local tw = text_w(tb[2], px * s)
         local hov = within(tx - 8 * s, 0, tw + 16 * s, HEAD * s)
@@ -4166,24 +4235,29 @@ end
     txt(56 * s, 48 * s, fit(sub, rx - 56 * s, 12 * s), { size = 12, color = T.muted })
     if rx - tx > 120 * s then kctx():motif(rx - 84 * s, 28 * s, 72 * s, 8 * s, T.lineStrong) end
 
-    local y = HEAD * s + 8 * s
-    -- a line of text with a button under it; returns the button's right edge
+    local y = HEAD * s + 8 * s + (by > HEAD * s and 40 * s or 0)
+    -- a text with a button under it; returns the button's right edge, and how much higher than 80 px
+    -- the two are where the text needs more lines
     local function note(x, ny, w, line, id, label, primary)
-      txt(x, ny + 16 * s, fit(line, w, 14 * s), { size = 14, color = T.muted })
+      local lines = wrap(line, w, 14 * s, 4)
+      for i, l in ipairs(lines) do txt(x, ny + (18 * i - 2) * s, l, { size = 14, color = T.muted }) end
       local bw = text_w(label, 13 * s) + 32 * s
-      sbutton('', id, x + bw, ny + 36 * s, label, nil, primary)
-      return x + bw
+      sbutton('', id, x + bw, ny + (18 + 18 * #lines) * s, label, nil, primary)
+      return x + bw, 18 * (#lines - 1) * s
     end
     if not pick and #dirs == 0 then
-      local bx = note(16 * s, y + 8 * s, W - 32 * s, 'Add a folder and Dōga shows every video in it.', 'lib-add', 'Add a directory', true)
+      local bx, more = note(16 * s, y + 8 * s, W - 32 * s, tr('Add a folder and Dōga shows every video in it.'), 'lib-add', tr('Add a directory'), true)
       if OPT.android then
-        sbutton('', 'lib-all', bx + 8 * s + text_w('Scan the whole phone', 13 * s) + 32 * s, y + 44 * s, 'Scan the whole phone')
+        local all = tr('Scan the whole phone')
+        local right, ay = bx + 8 * s + text_w(all, 13 * s) + 32 * s, y + 44 * s + more
+        if right > W - 16 * s then right, ay = 16 * s + text_w(all, 13 * s) + 32 * s, ay + 40 * s end
+        sbutton('', 'lib-all', right, ay, all)
       end
       return
     end
     if OPT.android and L.access == false and not pick then
-      note(16 * s, y, W - 32 * s, 'Android isn’t letting Dōga see your videos.', 'lib-allow', 'Allow', true)
-      y = y + 80 * s
+      local _, more = note(16 * s, y, W - 32 * s, tr('Android isn’t letting Dōga see your videos.'), 'lib-allow', tr('Allow||access to files'), true)
+      y = y + 80 * s + more
     end
 
     if not pick and L.tab == 'library' and all_groups().total > 0 then
@@ -4201,8 +4275,8 @@ end
     local total
     if not pick and L.tab == 'library' then
       if all_groups().n == 0 then
-        if groups.total > 0 then note(16 * s, y + 8 * s, W - 32 * s, 'No videos like that here.', 'lib-reset', 'Show all', true)
-        elseif not L.scanning then txt(16 * s, y + 24 * s, fit('No videos found in your directories.', W - 32 * s, 14 * s), { size = 14, color = T.muted }) end
+        if groups.total > 0 then note(16 * s, y + 8 * s, W - 32 * s, tr('No videos like that here.'), 'lib-reset', tr('Show all||videos'), true)
+        elseif not L.scanning then txt(16 * s, y + 24 * s, fit(tr('No videos found in your directories.'), W - 32 * s, 14 * s), { size = 14, color = T.muted }) end
         L.scroll = 0
         return
       end
@@ -4210,12 +4284,13 @@ end
     else
       -- last thing on the first page: what the Videos permission alone doesn't show
       local more = OPT.android and not at and not pick and L.access and st.files == false
-      local tail = (more and 96 or 16) * s
+      local missing = tr('Some videos missing? Android hides a few kinds.')
+      local tail = more and (78 + 18 * #wrap(missing, math.min(a.w, 1200 * s) - 32 * s, 14 * s, 4)) * s or 16 * s
       local x0, cw
       total, x0, cw = draw_list(a, items, tail)
       local ny = y + total - tail - L.scroll + 12 * s
-      if more and ny >= y and ny + 72 * s <= H then
-        note(x0 + 16 * s, ny, cw - 32 * s, 'Some videos missing? Android hides a few kinds.', 'lib-files', 'Allow all files')
+      if more and ny >= y and ny + tail - 24 * s <= H then
+        note(x0 + 16 * s, ny, cw - 32 * s, missing, 'lib-files', tr('Allow all files'))
       end
     end
     if total > a.h then -- thin scroll indicator
@@ -4434,7 +4509,7 @@ local function change_volume(delta)
   local v = math.max(0, math.min(150, (mp.get_property_number('volume') or 100) + delta))
   mp.set_property_number('volume', v)
   if mp.get_property_bool('mute') then mp.set_property_bool('mute', false) end
-  osd('vol', 'Volume', nil, nil, { bar = r(v) })
+  osd('vol', tr('Volume'), nil, nil, { bar = r(v) })
 end
 
 mp.add_key_binding(nil, 'cycle-audio', function() cycle('audio', 1) end)
@@ -4486,7 +4561,7 @@ end, { repeatable = true })
 mp.add_key_binding(nil, 'mute', function()
   mp.commandv('cycle', 'mute')
   local m = mp.get_property_bool('mute')
-  osd(m and 'mute' or 'vol', 'Volume', m and 'muted' or nil, nil, (not m) and { bar = r(mp.get_property_number('volume') or 100) } or { off = true })
+  osd(m and 'mute' or 'vol', tr('Volume'), m and tr('muted') or nil, nil, (not m) and { bar = r(mp.get_property_number('volume') or 100) } or { off = true })
 end)
 -- Play / pause. A video that has played to its end stays open on its last frame, paused;
 -- playing it then starts it over from the beginning.
@@ -4510,23 +4585,24 @@ mp.register_script_message('doga-update', function(state, version, extra)
   msg.info('update:', state, version or '', extra or '')
   if state == 'available' then
     st.update = { state = 'available', version = version }
-    st.update_status = 'Version ' .. version .. ' is available'
+    st.update_status = nil
   elseif state == 'downloading' and st.update then
     st.update.state, st.update.pct = 'downloading', tonumber(extra) or 0
-    osd('info', 'Update', 'downloading ' .. version, nil, { bar = st.update.pct })
+    osd('info', tr('Update||a newer Dōga'), tr('downloading {version}', { version = version }), nil, { bar = st.update.pct })
   elseif state == 'verifying' then
-    osd('info', 'Update', 'checking the signature')
+    osd('info', tr('Update||a newer Dōga'), tr('checking the signature'))
   elseif state == 'verified' then
-    osd('info', 'Update', version .. ' downloaded and verified (dry run)')
+    osd('info', tr('Update||a newer Dōga'), version .. ' downloaded and verified (dry run)')
     if st.update then st.update.state = 'available' end
   elseif state == 'current' then
     st.update = nil
-    st.update_status = 'Up to date (checked just now)'
-    osd('info', 'Update', 'Dōga is up to date')
+    st.update_status = tr('Up to date (checked just now)')
+    osd('info', tr('Update||a newer Dōga'), tr('Dōga is up to date'))
   elseif state == 'error' then
     local loading = st.update and st.update.state == 'downloading'
-    st.update_status = (loading and 'Couldn’t update: ' or 'Couldn’t check: ') .. (version or 'unknown error')
-    osd('info', 'Update', version or 'failed', nil, { off = true })
+    local why = { why = version or tr('unknown error') }
+    st.update_status = loading and tr('Couldn’t update: {why}', why) or tr('Couldn’t check: {why}', why)
+    osd('info', tr('Update||a newer Dōga'), version or tr('failed||the update'), nil, { off = true })
     if st.update then st.update.state = 'available' end
   end
   render()
@@ -4539,15 +4615,15 @@ mp.add_key_binding(nil, 'toggle-info', function() st.info = not st.info; render(
 mp.add_key_binding(nil, 'open', function() mp.commandv('script-message-to', 'main', 'doga-open') end)
 mp.add_key_binding(nil, 'cycle-theme', function()
   set_theme(theme_i + 1); save_settings()
-  osd('info', 'Theme', THEMES[theme_i].name)
+  osd('info', tr('Theme'), THEMES[theme_i].name)
 end)
 mp.add_key_binding(nil, 'sub-delay-minus', function()
   mp.commandv('add', 'sub-delay', -0.05)
-  osd('subs', 'Subtitle delay', string.format('%+.2fs', mp.get_property_number('sub-delay') or 0))
+  osd('subs', tr('Subtitle delay'), st.seconds(mp.get_property_number('sub-delay') or 0))
 end, { repeatable = true })
 mp.add_key_binding(nil, 'sub-delay-plus', function()
   mp.commandv('add', 'sub-delay', 0.05)
-  osd('subs', 'Subtitle delay', string.format('%+.2fs', mp.get_property_number('sub-delay') or 0))
+  osd('subs', tr('Subtitle delay'), st.seconds(mp.get_property_number('sub-delay') or 0))
 end, { repeatable = true })
 -- A double click on the picture. Not on a control, a menu or a playlist row (rows have their own
 -- double-click timer), and not when its first click closed a menu.
@@ -4572,7 +4648,7 @@ mp.add_key_binding(nil, 'start-over', function()
   if st.idle then return end
   st.resumed = nil
   mp.commandv('seek', 0, 'absolute')
-  osd('back', 'Back to the start', nil)
+  osd('back', tr('Back to the start'), nil)
 end)
 -- Screenshots: the exact decoded frame (no controls; subtitles only with Shift), PNG,
 -- into Pictures\Dōga (set by the host).
@@ -4580,10 +4656,10 @@ local function screenshot(mode)
   if st.idle then return end
   local r = mp.command_native({ 'screenshot', mode })
   local name = type(r) == 'table' and r.filename and basename(r.filename)
-  if name then osd('open', 'Screenshot', name, 'Pictures › Dōga')
+  if name then osd('open', tr('Screenshot'), name, tr('Pictures › Dōga'))
   else
     if mp.get_property('video-params/w') then st.problem('shot') end -- sound only has no picture to save
-    osd('open', 'Screenshot', 'couldn\'t be saved', nil, { off = true })
+    osd('open', tr('Screenshot'), tr('couldn’t be saved'), nil, { off = true })
   end
 end
 mp.add_key_binding(nil, 'screenshot', function() screenshot('video') end)
@@ -4595,12 +4671,12 @@ mp.add_key_binding(nil, 'copy-frame', function()
   mp.commandv('script-message-to', 'main', 'doga-copy-frame')
 end)
 mp.register_script_message('doga-copied', function(state, w, h)
-  if state == 'ok' then osd('open', 'Frame copied', w .. ' × ' .. h, 'paste it anywhere')
-  else osd('open', 'Frame', 'couldn\'t be copied', nil, { off = true }) end
+  if state == 'ok' then osd('open', tr('Frame copied'), w .. ' × ' .. h, tr('paste it anywhere'))
+  else osd('open', tr('Frame||one picture of the video'), tr('couldn’t be copied||picture'), nil, { off = true }) end
 end)
 -- The host switched the pictures in Explorer on or off: what is true now.
 mp.register_script_message('doga-explorer', function(v)
-  if v == OPT.explorer then osd('info', 'Pictures in Explorer', 'couldn\'t be switched', nil, { off = true }) end
+  if v == OPT.explorer then osd('info', tr('Pictures in Explorer'), tr('couldn’t be switched'), nil, { off = true }) end
   OPT.explorer = v
   render()
 end)
@@ -4620,7 +4696,7 @@ mp.add_key_binding(nil, 'context-menu', function()
     -- the list changed while the menu was open. Only the list changes; the file is left alone.
     local id = e.id
     st.cm = { x = st.mx, y = st.my, row_id = id, items = {
-      { label = 'Remove from playlist', fn = function()
+      { label = tr('Remove from playlist'), fn = function()
         local at, newest = nil, 0
         for i, it in ipairs(st.playlist) do
           if it.id == id then at = i end
@@ -4773,7 +4849,7 @@ mp.register_script_message('doga-drop', function(x, y, list)
   if #media == 0 then
     if #subs > 0 and not st.idle then
       for i, f in ipairs(subs) do mp.commandv('sub-add', f, i == 1 and 'select' or 'auto') end
-      osd('subs', 'Subtitles', 'added ' .. basename(subs[1]))
+      osd('subs', tr('Subtitles'), tr('added {file}', { file = basename(subs[1]) }))
     end
     return
   end
@@ -4781,7 +4857,7 @@ mp.register_script_message('doga-drop', function(x, y, list)
     st.mx, st.my = x, y
     local slot = row_slot()
     for i, f in ipairs(media) do mp.commandv('loadfile', f, 'insert-at', tostring(slot - 2 + i)) end
-    osd('list', 'Playlist', #media == 1 and ('added ' .. clean_title(media[1])) or (#media .. ' videos added'))
+    osd('list', tr('Playlist'), #media == 1 and tr('added {file}', { file = clean_title(media[1]) }) or trn('{n} videos added', #media))
   else
     for i, f in ipairs(media) do mp.commandv('loadfile', f, i == 1 and 'replace' or 'append') end
   end
@@ -4856,11 +4932,11 @@ mp.register_event('end-file', function(e)
   for _, it in ipairs(st.playlist) do
     if it.id == e.playlist_entry_id then name = basename(it.filename) end
   end
-  local why, word = friendly_error(e.file_error)
+  local why, word, with = friendly_error(e.file_error)
   if word and not st.blocked then st.problem(word) end
-  st.error = { file = name or 'this file', msg = st.blocked or why }
+  st.error = { file = name, msg = st.blocked or why, with = with }
   msg.info('could not play a file:', e.file_error or '', '->', st.error.msg)
-  osd('info', 'Couldn’t play', st.error.file, nil, { off = true })
+  osd('info', tr('Couldn’t play'), name or tr('this file'), nil, { off = true })
   render()
 end)
 
@@ -4939,9 +5015,25 @@ mp.register_script_message('doga-save', function(n)
   if n then mp.commandv('script-message-to', 'main', 'doga-saved', n) end
 end)
 
+-- The language chosen in Settings, or the one of Windows or the phone. The host speaks it as well.
+function st.speak()
+  K.words.speak(OPT.uidir, K.words.known(cfg.lang) and cfg.lang or OPT.syslang, OPT.android)
+  -- what was put into words before
+  st.update_status, st.cm, st.osd = nil, nil, nil
+  st.L.regroup()
+  if st.problems then st.problems.rows = nil end
+  mp.commandv('script-message-to', 'main', 'doga-lang', K.words.lang)
+  render()
+end
+mp.register_script_message('doga-syslang', function(tag) -- the phone's language was changed
+  OPT.syslang = tag
+  if not K.words.known(cfg.lang) then st.speak() end
+end)
+
 ---------------------------------------------------------------------------
 -- Startup
 ---------------------------------------------------------------------------
+K.words.speak(OPT.uidir, OPT.syslang, OPT.android)
 do
   local s = read_json(settings_path)
   if s then
@@ -4954,6 +5046,7 @@ do
     for k, v in pairs(cfg) do
       if s[k] ~= nil and type(s[k]) == type(v) then cfg[k] = s[k] end
     end
+    if cfg.lang ~= '' then st.speak() end
     if next(cfg.keys) == nil then cfg.keys = {} end -- one read as an empty list would lose its names when saved
     if cfg.volume_mode == 'remember' and s.volume then mp.set_property_number('volume', s.volume) end
   end
