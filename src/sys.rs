@@ -821,6 +821,7 @@ static PLAYLIST_QUESTION: std::sync::Mutex<Option<(String, u32)>> = std::sync::M
 extern "system" {
     fn EnumThreadWindows(thread: u32, cb: unsafe extern "system" fn(*mut c_void, isize) -> i32, data: isize) -> i32;
     fn PostMessageW(hwnd: *mut c_void, msg: u32, w: usize, l: isize) -> i32;
+    fn GetDoubleClickTime() -> u32;
 }
 #[link(name = "kernel32")]
 extern "system" {
@@ -852,9 +853,22 @@ pub fn ask_playlist(owner: isize, web: bool, id: &str) -> bool {
     let c = wide(OsStr::new("Dōga · Playlist network access"));
     let set = |v| *PLAYLIST_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = v;
     set(Some((id.to_string(), unsafe { GetCurrentThreadId() })));
-    let yes = unsafe { MessageBoxW(owner as *mut c_void, t.as_ptr(), c.as_ptr(), 0x4 | 0x30 | 0x100) == 6 };
+    let gap = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64 + 200);
+    let yes = meant(gap, || unsafe { MessageBoxW(owner as *mut c_void, t.as_ptr(), c.as_ptr(), 0x4 | 0x30 | 0x100) == 6 });
     set(None);
     yes
+}
+
+/// The question comes right after a click (Next, say), and the second half of a double click can land on
+/// its Yes. A Yes that quick was never read, so it is asked again. A quick No is a No.
+fn meant(gap: std::time::Duration, mut ask: impl FnMut() -> bool) -> bool {
+    loop {
+        let t0 = std::time::Instant::now();
+        let yes = ask();
+        if !yes || t0.elapsed() >= gap {
+            return yes;
+        }
+    }
 }
 
 /// Yes/No question box; true for Yes.
@@ -899,6 +913,27 @@ mod tests {
             assert!(c.len() < data.len());
             assert_eq!(decompress(algo, &c, data.len()).unwrap(), data);
         }
+    }
+
+    #[test]
+    fn a_double_click_does_not_allow_the_network() {
+        let gap = std::time::Duration::from_millis(60);
+        let answers = |list: &[(bool, bool)]| {
+            let mut n = 0;
+            let yes = meant(gap, || {
+                let (yes, read) = list[n];
+                n += 1;
+                if read {
+                    std::thread::sleep(gap);
+                }
+                yes
+            });
+            (yes, n)
+        };
+        assert_eq!(answers(&[(true, false), (true, false), (true, true)]), (true, 3));
+        assert_eq!(answers(&[(true, false), (false, false)]), (false, 2));
+        assert_eq!(answers(&[(true, true)]), (true, 1));
+        assert_eq!(answers(&[(false, false)]), (false, 1));
     }
 
     // Uses a throwaway key under HKCU\Software and removes it again.
