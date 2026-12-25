@@ -29,6 +29,9 @@ mod title_bar;
 mod trouble;
 mod update;
 mod win;
+mod words;
+#[cfg(test)]
+mod words_test;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,6 +41,7 @@ pub use host::{opt_quote, read_settings};
 use mpv::{Ev, Mpv};
 use problem_list::Problem;
 use problems::Detail;
+use words::{fill, tr, Lang};
 
 /// Debug builds only: DOGA_DEV_SCRIPT="1.5|cmd;3|cmd2" runs input.conf-style commands at
 /// given seconds after start (used to drive the UI for screenshots during development).
@@ -77,8 +81,16 @@ impl DevScript {
     }
 }
 
+/// The language Windows is shown in. Debug builds: DOGA_LANG=de stands in for it.
+fn system_language() -> Lang {
+    let test = if cfg!(debug_assertions) { std::env::var("DOGA_LANG").ok() } else { None };
+    test.and_then(|t| Lang::from_tag(&t)).unwrap_or_else(Lang::of_windows)
+}
+
 fn main() {
     win::dpi_aware();
+    // Windows' language, until the settings say otherwise (the setup and the uninstaller keep it)
+    words::set(system_language());
     // (args_os: a stray unpaired surrogate in a file name must not panic the launch)
     let argv: Vec<String> = std::env::args_os().map(|a| a.to_string_lossy().into_owned()).collect();
 
@@ -118,7 +130,7 @@ fn main() {
     if let Some((told, code)) = refusal(trouble::raised(), &argv) {
         if told {
             win::system_libraries_only();
-            sys::info("Dōga", "Close this window and open Dōga normally, without Run as administrator. This also applies to setup and removal.");
+            sys::info("Dōga", tr("Close this window and open Dōga normally, without Run as administrator. This also applies to setup and removal."));
         }
         std::process::exit(code);
     }
@@ -134,7 +146,7 @@ fn main() {
             setup::run_installer(payload);
         }
         Ok(None) => run_player(),
-        Err(()) => win::message_box("Dōga", "Could not read the program. Please get a fresh copy."),
+        Err(()) => win::message_box("Dōga", tr("Could not read the program. Please get a fresh copy.")),
     }
 }
 
@@ -180,6 +192,7 @@ fn run_player() {
     } else {
         std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| exe_dir.clone()).join("Doga")
     };
+    words::set(words::chosen(&read_settings(&data), system_language()));
     // Files from the command line / "Open with" / a drop onto the exe.
     let args: Vec<String> = std::env::args_os()
         .skip(1)
@@ -208,11 +221,11 @@ fn run_player() {
 
     let Some(dll) = find_up(&exe_dir, LEVELS, &["libmpv-2.dll", "vendor/mpv/libmpv-2.dll"]) else {
         trouble::note(Problem::Missing, Detail::None);
-        return cannot_start("libmpv-2.dll was not found.\n\nPut it next to doga.exe (or in vendor\\mpv\\ while developing).");
+        return cannot_start(tr("libmpv-2.dll was not found.\n\nPut it next to doga.exe (or in vendor\\mpv\\ while developing)."));
     };
     let Some(ui) = find_up(&exe_dir, LEVELS, &["ui/doga.lua"]).and_then(|p| p.parent().map(Path::to_path_buf)) else {
         trouble::note(Problem::Missing, Detail::None);
-        return cannot_start("The ui folder (ui\\doga.lua) was not found next to doga.exe.");
+        return cannot_start(tr("The ui folder (ui\\doga.lua) was not found next to doga.exe."));
     };
 
     // Listen for further launches before the engine loads, so a second file opened while this
@@ -230,7 +243,7 @@ fn run_player() {
         Ok(m) => m,
         Err(e) => {
             trouble::note(Problem::Engine, &std::io::Error::last_os_error());
-            return cannot_start(&format!("Could not start the playback engine:\n{e}"));
+            return cannot_start(&fill("Could not start the playback engine:\n{why}", &[("why", &e)]));
         }
     };
     step("engine library loaded");
@@ -239,7 +252,7 @@ fn run_player() {
     mpv.tell_errors();
     if let Err(e) = mpv.initialize() {
         trouble::note(Problem::Engine, Detail::None);
-        return cannot_start(&format!("Could not start the playback engine:\n{e}"));
+        return cannot_start(&fill("Could not start the playback engine:\n{why}", &[("why", &e)]));
     }
     step("engine initialized");
     let mpv = Arc::new(mpv);
@@ -302,6 +315,7 @@ fn run_player() {
                         let _ = m.command(&["script-message-to", "doga", "doga-explorer", explorer::state(&dir, portable)]);
                     });
                 }
+                Some("doga-lang") => words::set(args.get(1).and_then(|t| Lang::from_tag(t)).unwrap_or(Lang::En)),
                 Some("doga-open-data") => open_outside(&data.to_string_lossy()),
                 Some("doga-copy-frame") => copy_frame(&mpv),
                 Some("doga-saved") => ipc::saved(args.get(1).and_then(|n| n.parse().ok()).unwrap_or(0)),
@@ -663,7 +677,7 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
     m.opt(
         "script-opts",
         &format!(
-            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={},doga-explorer={},doga-ended={}",
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable={},doga-settings={},doga-explorer={},doga-ended={},doga-syslang={}",
             opt_quote(&p(data)),
             opt_quote(&p(ui)),
             if has_file { "yes" } else { "no" },
@@ -671,7 +685,8 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, portable: bool, settings_page: boo
             if portable { "yes" } else { "no" },
             if settings_page { "yes" } else { "no" },
             explorer,
-            if trouble::ended_badly() { "yes" } else { "no" }
+            if trouble::ended_badly() { "yes" } else { "no" },
+            system_language().tag()
         ),
     );
 }
@@ -701,7 +716,7 @@ fn screenshot_dir() -> Option<PathBuf> {
 fn add_folder_dialog(m: &Mpv) {
     let owner: isize = m.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
     sys::com_init(); // the dialog needs it
-    let dirs: Vec<String> = sys::pick_folders(owner, "Choose folders with videos", Some("Add"), true)
+    let dirs: Vec<String> = sys::pick_folders(owner, tr("Choose folders with videos"), Some(tr("Add||a folder")), true)
         .iter()
         .map(|d| d.to_string_lossy().into_owned())
         .collect();

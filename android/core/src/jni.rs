@@ -99,7 +99,7 @@ unsafe fn give_ffmpeg_the_vm(env: Env, ctx: Obj) {
     }
 }
 
-/// `start(ctx, uiDir, dataDir, scale, hasFile): String?` (null when started, else the error)
+/// `start(ctx, uiDir, dataDir, scale, hasFile, lang): String?` (null when started, else the error)
 #[no_mangle]
 pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     env: Env,
@@ -109,6 +109,7 @@ pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     data: Obj,
     scale: f32,
     has_file: u8,
+    lang: Obj,
 ) -> Obj {
     // number formatting in mpv and libass expects the C locale
     extern "C" {
@@ -116,14 +117,20 @@ pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_start(
     }
     setlocale(1 /* LC_NUMERIC on bionic */, c"C".as_ptr());
     give_ffmpeg_the_vm(env, ctx);
-    let (ui, data) = (string(env, ui), string(env, data));
-    match crate::start(Path::new(&ui), Path::new(&data), scale, has_file != 0) {
+    let (ui, data, lang) = (string(env, ui), string(env, data), string(env, lang));
+    match crate::start(Path::new(&ui), Path::new(&data), scale, has_file != 0, &lang) {
         Ok(()) => std::ptr::null_mut(),
         Err(e) => {
             log(&format!("start failed: {e}"));
             new_string(env, &e)
         }
     }
+}
+
+/// `say(key): String`: a text in the language Dōga speaks (`src/words.rs`).
+#[no_mangle]
+pub unsafe extern "C" fn Java_io_github_invictus1_doga_Native_say(env: Env, _cls: Obj, key: Obj) -> Obj {
+    new_string(env, crate::words::tr(&string(env, key)))
 }
 
 /// `attach(surface)`: draw on this Surface from now on.

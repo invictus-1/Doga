@@ -16,6 +16,7 @@ use crate::host::json_str;
 use crate::mpv::Mpv;
 use crate::problem_list::Problem;
 use crate::problems::{self, Detail};
+use crate::words::tr;
 
 /// The last run ended without closing, and nobody was told yet.
 static ENDED: AtomicBool = AtomicBool::new(false);
@@ -162,7 +163,8 @@ pub fn message(m: &Mpv, args: &[String], copy: impl FnOnce(&str) -> bool) {
     let _ = m.command(&["script-message-to", "doga", "doga-problems", &page(word, ok)]);
 }
 
-/// Everything the page shows, as JSON.
+/// Everything the page shows, as JSON. The code under each entry and the report stay English: whoever
+/// helps has to be able to read them.
 fn page(did: &str, ok: bool) -> String {
     // The list first: it reads the file again if that failed before, and so decides what is on.
     let list: Vec<String> = problems::list()
@@ -179,7 +181,7 @@ fn page(did: &str, ok: bool) -> String {
                 code += &format!(", {} times", p.times);
             }
             let f = |k: &str, v: &str| format!("\"{k}\":{}", json_str(v));
-            format!("{{{},{},{},{},{},{}}}", f("when", &p.when), f("version", &p.version), f("place", p.place), f("what", p.what), f("fix", p.fix), f("code", &code))
+            format!("{{{},{},{},{},{},{}}}", f("when", &p.when), f("version", &p.version), f("place", tr(p.place)), f("what", tr(p.what)), f("fix", tr(p.fix)), f("code", &code))
         })
         .collect();
     format!(

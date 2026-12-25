@@ -1,0 +1,13 @@
+{
+  "Auto · {part} of {n} videos in this folder": ["Auto · {part} of {n} video in this folder", "Auto · {part} of {n} videos in this folder"],
+  "Clear all {n} videos": ["Clear {n} video", "Clear all {n} videos"],
+  "Scanning… {n} found": ["Scanning… {n} found", "Scanning… {n} found"],
+  "{n} problems": ["{n} problem", "{n} problems"],
+  "{n} tracks": ["{n} track", "{n} tracks"],
+  "{n} videos": ["{n} video", "{n} videos"],
+  "{n} videos added": ["{n} video added", "{n} videos added"],
+  "{n} videos back": ["{n} video back", "{n} videos back"],
+  "{n} videos here": ["{n} video here", "{n} videos here"],
+  "{n} videos stopped partway": ["{n} video stopped partway", "{n} videos stopped partway"],
+  "{part} of {n} videos": ["{part} of {n} video", "{part} of {n} videos"]
+}

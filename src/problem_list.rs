@@ -16,7 +16,7 @@ pub const APP: &str = "Dōga";
 pub const FILES: &[&str] = &[
     "explorer.rs", "folder.rs", "host.rs", "ipc.rs", "jni.rs", "lib.rs", "library.rs", "lua_test.rs", "main.rs", "mpv.rs", "pack.rs", "posters.rs", "preview.rs",
     "problem_list.rs", "problems.rs", "problems_test.rs", "setup.rs", "splash.rs", "sys.rs", "thumbs.rs", "title_bar.rs", "trouble.rs",
-    "update.rs", "win.rs",
+    "update.rs", "win.rs", "words.rs", "words_test.rs",
 ];
 #[cfg(test)]
 pub const SOURCES: &[&str] = &["src", "android/core/src"];

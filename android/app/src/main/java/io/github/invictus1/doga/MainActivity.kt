@@ -72,13 +72,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
 
         val ui = unpackUi()
         val data = File(filesDir, "data")
-        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, state == null && intent?.action == Intent.ACTION_VIEW)
+        val err = Native.start(applicationContext, ui.path, data.path, resources.displayMetrics.density, state == null && intent?.action == Intent.ACTION_VIEW, language())
         if (err != null) {
-            android.widget.Toast.makeText(this, "Dōga could not start: $err", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(this, fill("Dōga could not start: {why}", "why" to err), android.widget.Toast.LENGTH_LONG).show()
             finish()
             return
         }
         started = true
+        phoneLanguage = language()
         current = this
         // Back goes to the UI script first: it closes what is open, or says "back" to leave.
         // (Android 16+ no longer calls onBackPressed for apps that target it; before 13 there is
@@ -91,7 +92,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         // an activity Android made anew (another font size, say) finds its video still playing; and if Android
         // had ended Dōga, that video may not be the last one any more (the start screen offers that)
         if (state == null) openIntent(intent)
-        if (!running) {
+        if (running) tellLanguage() // it may have changed while no screen was there
+        else {
             running = true
             val ui = main
             Thread({
@@ -102,6 +104,17 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
                 running = false
             }, "doga-java-events").start()
         }
+    }
+
+    /** The phone's language ("de"); the UI script speaks it unless another is chosen in Settings. */
+    private fun language(): String = resources.configuration.locales[0].language
+    private fun tellLanguage() = Native.cmd("script-message-to", "doga", "doga-syslang", language())
+    private var phoneLanguage = ""
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (started && language() != phoneLanguage) tellLanguage()
+        phoneLanguage = language()
     }
 
     private fun back() = Native.cmd("script-message-to", "doga", "doga-back")
@@ -116,7 +129,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
             @Suppress("DEPRECATION")
             if (request == null) startActivity(i) else startActivityForResult(i, request)
         } catch (_: Exception) {
-            android.widget.Toast.makeText(this, "This phone has no app for that", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(this, tr("This phone has no app for that"), android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -402,13 +415,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (Build.VERSION.SDK_INT >= 30) {
             for (v in getSystemService(StorageManager::class.java).storageVolumes) {
                 if (v.state == Environment.MEDIA_MOUNTED || v.state == Environment.MEDIA_MOUNTED_READ_ONLY) {
-                    add(v.directory, if (v.isPrimary) "Internal storage" else v.getDescription(this))
+                    add(v.directory, if (v.isPrimary) tr("Internal storage") else v.getDescription(this))
                 }
             }
         } else {
             // each volume's app folder is <volume>/Android/data/…
             getExternalFilesDirs(null).filterNotNull().forEachIndexed { i, d ->
-                add(File(d.path.substringBefore("/Android/data/")), if (i == 0) "Internal storage" else "SD card")
+                add(File(d.path.substringBefore("/Android/data/")), if (i == 0) tr("Internal storage") else tr("SD card"))
             }
         }
         Native.cmd("script-message-to", "doga", "doga-lib-access", if (seesVideos()) "yes" else "no", list.toString())
@@ -469,7 +482,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         if (found.isNotEmpty()) Native.open(found.map { it.first }.toTypedArray(), found.map { it.second }.toTypedArray())
         else if (uris.isNotEmpty()) main.post {
             Native.cmd("script-message-to", "main", "doga-problem", "open")
-            android.widget.Toast.makeText(this, "That video couldn't be opened", android.widget.Toast.LENGTH_LONG).show()
+            android.widget.Toast.makeText(this, tr("That video couldn't be opened"), android.widget.Toast.LENGTH_LONG).show()
         }
     }
 
@@ -478,7 +491,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback {
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
         }
-    } catch (_: Exception) { null } ?: "Video"
+    } catch (_: Exception) { null } ?: tr("Video")
 
     /** What mpv opens for this URI: the file's path when it is readable, otherwise a handle. */
     private fun open(uri: Uri): String? {

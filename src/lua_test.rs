@@ -266,3 +266,20 @@ fn notices() {
 fn track_names() {
     page("doga", "tracks");
 }
+
+/// Every page in every language, and with texts 40 % longer than that.
+#[test]
+fn languages_fit() {
+    page("doga", "languages");
+}
+#[test]
+fn languages_fit_the_setup() {
+    page("installer", "setup-languages");
+}
+#[test]
+fn the_language_is_kept() {
+    let dir = Scratch::new("lua-language");
+    if page_in(&dir, "doga", "language") {
+        page_in(&dir, "doga", "language-kept");
+    }
+}

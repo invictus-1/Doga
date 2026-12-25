@@ -7,6 +7,8 @@ use std::ffi::{c_void, OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
+use crate::words::tr;
+
 type Hmodule = *mut c_void;
 type Hwnd = *mut c_void;
 
@@ -102,11 +104,11 @@ pub fn open_files(owner: isize, initial_dir: Option<&Path>, listed: bool) -> Vec
     const OFN_NOCHANGEDIR: u32 = 0x8;
     const OFN_DONTADDTORECENT: u32 = 0x0200_0000;
     let exts = crate::series::VIDEO_EXTS.iter().map(|e| format!("*.{e}")).collect::<Vec<_>>().join(";");
-    let filter_s = format!("Video files\0{exts}\0All files\0*.*\0\0");
+    let filter_s = format!("{}\0{exts}\0{}\0*.*\0\0", tr("Video files"), tr("All files"));
     let filter: Vec<u16> = filter_s.encode_utf16().collect();
     let mut buf = vec![0u16; 1 << 20]; // too small and a big selection opens nothing
     let dir = initial_dir.map(|d| wide(d.as_os_str()));
-    let title = wide(OsStr::new("Open video"));
+    let title = wide(OsStr::new(tr("Open video")));
     let mut ofn = OpenFileNameW {
         struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
         owner: owner as Hwnd,

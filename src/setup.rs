@@ -18,6 +18,7 @@ use std::sync::Arc;
 use crate::mpv::{Ev, Mpv};
 use crate::pack::Payload;
 use crate::trouble::quietly;
+use crate::words::{fill, phrase, tr};
 use crate::{explorer, series, sys, title_bar, win};
 
 const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Doga";
@@ -48,13 +49,13 @@ fn fwd(p: &Path) -> String {
 pub fn run_installer(pl: Payload) {
     let tmp = std::env::temp_dir().join(format!("doga-setup-{}", std::process::id()));
     if std::fs::create_dir(&tmp).is_err() {
-        win::message_box("Dōga Setup", "Could not make a fresh temporary folder. Please start Setup again.");
+        win::message_box(tr("Dōga Setup"), tr("Could not make a fresh temporary folder. Please start Setup again."));
         return;
     }
     // Unpack on a worker while a native placeholder window is already on screen.
     let k = sys::dpi_scale();
     let (cw, ch) = ((880.0 * k).round() as i32, (560.0 * k).round() as i32);
-    let splash = crate::splash::Splash::show("Dōga Setup", cw, ch);
+    let splash = crate::splash::Splash::show(tr("Dōga Setup"), cw, ch);
     let pl = Arc::new(pl);
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker = {
@@ -68,10 +69,10 @@ pub fn run_installer(pl: Payload) {
     if let Some(s) = &splash {
         s.pump_until(&done);
     }
-    let unpacked = worker.join().unwrap_or_else(|_| Err("unpack crashed".into()));
+    let unpacked = worker.join().unwrap_or_else(|_| Err(tr("unpacking stopped").into()));
     if let Err(e) = unpacked {
         drop(splash);
-        win::message_box("Dōga Setup", &format!("The installer could not unpack itself:\n{e}"));
+        win::message_box(tr("Dōga Setup"), &fill("The installer could not unpack itself:\n{why}", &[("why", &e)]));
         let _ = std::fs::remove_dir_all(&tmp);
         return;
     }
@@ -80,7 +81,7 @@ pub fn run_installer(pl: Payload) {
     let mpv = match Mpv::load(&dll) {
         Ok(m) => m,
         Err(e) => {
-            win::message_box("Dōga Setup", &format!("Could not start:\n{e}"));
+            win::message_box(tr("Dōga Setup"), &fill("Could not start:\n{why}", &[("why", &e)]));
             let _ = std::fs::remove_dir_all(&tmp);
             return;
         }
@@ -104,7 +105,7 @@ pub fn run_installer(pl: Payload) {
         ("keep-open", "yes"),
         ("auto-window-resize", "no"),
         ("keepaspect-window", "no"),
-        ("title", "Dōga Setup"),
+        ("title", tr("Dōga Setup")),
         ("background-color", "#0b0912"),
         ("vo", "gpu-next"),
         ("gpu-api", "d3d11"),
@@ -144,7 +145,7 @@ pub fn run_installer(pl: Payload) {
     mpv.opt(
         "script-opts",
         &format!(
-            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={},setup-thumbs={},setup-open={}",
+            "doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},setup-dir={},setup-version={VERSION},setup-existing={},setup-dryrun={},setup-auto={},setup-desktop={},setup-assoc={},setup-thumbs={},setup-open={},doga-lang={}",
             crate::opt_quote(&fwd(&ui)),
             crate::opt_quote(&fwd(&dir)),
             yn(existing),
@@ -154,12 +155,13 @@ pub fn run_installer(pl: Payload) {
             yn(if existing { had_assoc } else { true }),
             yn(thumbs),
             // Seikatsu updates apps that weren't open, and they should stay that way
-            yn(!std::env::args_os().any(|a| a == "--no-open"))
+            yn(!std::env::args_os().any(|a| a == "--no-open")),
+            crate::words::lang().tag()
         ),
     );
     title_bar::set("0b0912"); // Nightshade, until the script names the theme's
     if let Err(e) = mpv.initialize() {
-        win::message_box("Dōga Setup", &format!("Could not start:\n{e}"));
+        win::message_box(tr("Dōga Setup"), &fill("Could not start:\n{why}", &[("why", &e)]));
         drop(mpv);
         sys::unload(&dll);
         let _ = std::fs::remove_dir_all(&tmp);
@@ -185,7 +187,7 @@ pub fn run_installer(pl: Payload) {
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("setup-browse") => {
                     let owner: isize = mpv.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0);
-                    if let Some(mut d) = sys::pick_folder(owner, "Choose where to install Dōga") {
+                    if let Some(mut d) = sys::pick_folder(owner, tr("Choose where to install Dōga")) {
                         if !d.ends_with("Doga") {
                             d.push("Doga");
                         }
@@ -242,7 +244,7 @@ fn unpack(pl: &Payload, to: &Path) -> Result<(), String> {
         if let Some(d) = dst.parent() {
             std::fs::create_dir_all(d).map_err(|x| x.to_string())?;
         }
-        let data = pl.read(e).ok_or_else(|| format!("damaged entry {}", e.path))?;
+        let data = pl.read(e).ok_or_else(|| fill("{file} is damaged in this setup", &[("file", &e.path)]))?;
         use std::io::Write;
         std::fs::File::create_new(&dst).and_then(|mut f| f.write_all(&data)).map_err(|x| format!("{}: {x}", dst.display()))?;
     }
@@ -294,34 +296,34 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Re
     let (no_desktop, no_assoc) = unticked(&want, had());
     let Want { desktop, assoc, thumbs } = want;
     let dry = dry_run();
-    let exe = pl.exe_bytes().ok_or("could not read the installer")?;
+    let exe = pl.exe_bytes().ok_or_else(|| tr("could not read the installer").to_string())?;
     let files: Vec<(String, u64)> = pl.entries.iter().map(|e| (e.path.clone(), e.raw)).collect();
     let total: u64 = exe.len() as u64 + files.iter().map(|f| f.1).sum::<u64>();
     let mut done = 0u64;
     let file_share = 0.9;
 
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
+    std::fs::create_dir_all(dir).map_err(|e| fill("Could not create {folder}: {why}", &[("folder", &dir.display()), ("why", &e)]))?;
     let target_exe = dir.join("doga.exe");
     // when updating, the old Dōga may still be closing: give it a moment
     let t0 = std::time::Instant::now();
     while in_use(&target_exe) || in_use(&dir.join("libmpv-2.dll")) {
         if t0.elapsed().as_secs() >= 15 {
-            return Err("Dōga is running. Close it and try again.".into());
+            return Err(tr("Dōga is running. Close it and try again.").into());
         }
-        progress(m, 0.0, "Waiting for Dōga to close");
+        progress(m, 0.0, tr("Waiting for Dōga to close"));
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
 
     // Everything is written beside the old files first and swapped in at the end, so a full disk
     // or a power cut on the way leaves the Dōga that was there.
     let mut swap = Swap::default();
-    progress(m, 0.0, "Copying the player");
+    progress(m, 0.0, tr("Copying the player"));
     use std::io::Write;
-    swap.reserve(&target_exe).and_then(|mut f| f.write_all(&exe)).map_err(|e| format!("Could not write doga.exe: {e}"))?;
+    swap.reserve(&target_exe).and_then(|mut f| f.write_all(&exe)).map_err(|e| fill("Could not write {file}: {why}", &[("file", &"doga.exe"), ("why", &e)]))?;
     done += exe.len() as u64;
 
     for (rel, size) in &files {
-        let label = if rel == "libmpv-2.dll" { "Copying the playback engine" } else { "Copying the interface" };
+        let label = if rel == "libmpv-2.dll" { tr("Copying the playback engine") } else { tr("Copying the interface") };
         progress(m, file_share * done as f64 / total as f64, label);
         let src = unpacked.join(rel.replace('/', "\\"));
         let dst = dir.join(rel.replace('/', "\\"));
@@ -329,30 +331,30 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Re
             std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
         }
         copy_with_progress(&src, swap.reserve(&dst).map_err(|e| e.to_string())?, |n| progress(m, file_share * (done + n) as f64 / total as f64, label))
-            .map_err(|e| format!("Could not copy {rel}: {e}"))?;
+            .map_err(|e| fill("Could not copy {file}: {why}", &[("file", &rel), ("why", &e)]))?;
         done += size;
     }
     swap.reserve(&dir.join(MARKER)).and_then(|mut f| f.write_all(VERSION.as_bytes())).map_err(|e| e.to_string())?;
-    swap.finish().map_err(|e| format!("Could not replace the old files, so they were left as they are: {e}"))?;
+    swap.finish().map_err(|e| fill("Could not replace the old files, so they were left as they are: {why}", &[("why", &e)]))?;
 
-    let steps: Vec<&str> = [Some("Adding to the Start menu"), desktop.then_some("Adding a desktop shortcut"), assoc.then_some("Registering video file types"), thumbs.then_some("Adding pictures to Explorer"), (!thumbs || no_desktop || no_assoc).then_some("Tidying up"), Some("Registering the uninstaller")]
+    let steps: Vec<&str> = [Some(phrase("Adding to the Start menu")), desktop.then_some(phrase("Adding a desktop shortcut")), assoc.then_some(phrase("Registering video file types")), thumbs.then_some(phrase("Adding pictures to Explorer")), (!thumbs || no_desktop || no_assoc).then_some(phrase("Tidying up")), Some(phrase("Registering the uninstaller"))]
         .into_iter()
         .flatten()
         .collect();
     for (i, step) in steps.iter().enumerate() {
-        progress(m, file_share + (1.0 - file_share) * i as f64 / steps.len() as f64, step);
+        progress(m, file_share + (1.0 - file_share) * i as f64 / steps.len() as f64, tr(step));
         if dry {
             continue;
         }
         match *step {
             "Adding to the Start menu" => {
                 if let Some(sm) = sys::start_menu_dir() {
-                    sys::create_shortcut(&sm.join("Dōga.lnk"), &target_exe, dir, "Plays the file exactly as it was made.");
+                    sys::create_shortcut(&sm.join("Dōga.lnk"), &target_exe, dir, tr("Plays the file exactly as it was made."));
                 }
             }
             "Adding a desktop shortcut" => {
                 if let Some(d) = sys::desktop_dir() {
-                    sys::create_shortcut(&d.join("Dōga.lnk"), &target_exe, dir, "Plays the file exactly as it was made.");
+                    sys::create_shortcut(&d.join("Dōga.lnk"), &target_exe, dir, tr("Plays the file exactly as it was made."));
                 }
             }
             "Registering video file types" => register_types(&target_exe),
@@ -373,7 +375,7 @@ fn install(m: &Mpv, pl: &Payload, unpacked: &Path, dir: &Path, want: Want) -> Re
             _ => register_uninstall(dir, &target_exe, total, desktop),
         }
     }
-    progress(m, 1.0, "Done");
+    progress(m, 1.0, "");
     Ok(())
 }
 
@@ -414,7 +416,7 @@ impl Swap {
             }
             if !Self::real_file(p) {
                 let name = p.file_name().unwrap_or_default().to_string_lossy();
-                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{name} is missing and {name}.old is still here")));
+                return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, fill("{file} is missing and {file}.old is still here", &[("file", &name)])));
             }
             Self::clear(&old)?;
         }
@@ -437,14 +439,14 @@ impl Swap {
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
                 Err(e) => return Err(e),
                 Ok(_) if !Self::real_file(p) => {
-                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, format!("{} is in the way", name())));
+                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, fill("{file} is in the way", &[("file", &name())])));
                 }
                 Ok(_) if std::fs::remove_file(p).is_ok() => return Ok(()),
                 Ok(_) if explorer::is_ours(p) && explorer::clear_away(p) => return Ok(()),
                 Ok(_) => std::thread::sleep(std::time::Duration::from_millis(200 * (i + 1))),
             }
         }
-        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is left from before and couldn't be removed", name())))
+        Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, fill("{file} is left from before and couldn't be removed", &[("file", &name())])))
     }
 
     /// Put every new file in place, or on any error put the old ones back.
@@ -566,7 +568,7 @@ fn register_types(exe: &Path) {
     let open = format!("\"{exe_s}\" \"%1\"");
     let icon = format!("\"{exe_s}\",0");
     let cls = format!(r"Software\Classes\{PROGID}");
-    sys::reg_str(&cls, "", "Video (Dōga)");
+    sys::reg_str(&cls, "", tr("Video (Dōga)"));
     sys::reg_str(&format!(r"{cls}\DefaultIcon"), "", &icon);
     sys::reg_str(&format!(r"{cls}\shell\open\command"), "", &open);
     let app = r"Software\Classes\Applications\doga.exe";
@@ -574,7 +576,7 @@ fn register_types(exe: &Path) {
     sys::reg_str(&format!(r"{app}\shell\open\command"), "", &open);
     let caps = r"Software\Doga\Capabilities";
     sys::reg_str(caps, "ApplicationName", "Dōga");
-    sys::reg_str(caps, "ApplicationDescription", "Plays the file exactly as it was made.");
+    sys::reg_str(caps, "ApplicationDescription", tr("Plays the file exactly as it was made."));
     for ext in series::VIDEO_EXTS {
         sys::reg_none(&format!(r"Software\Classes\.{ext}\OpenWithProgids"), PROGID);
         sys::reg_str(&format!(r"{app}\SupportedTypes"), &format!(".{ext}"), "");
@@ -698,7 +700,7 @@ pub fn sweep_unpacked(parent: &Path, age: std::time::Duration) {
         for f in crate::pack::ASSETS {
             let _ = std::fs::remove_file(dir.join(f));
         }
-        for d in ["ui/fonts", "ui/licenses", "ui", ""] {
+        for d in ["ui/fonts", "ui/lang", "ui/licenses", "ui", ""] {
             let _ = std::fs::remove_dir(dir.join(d)); // only if empty
         }
     }
@@ -752,7 +754,7 @@ fn inspect(dir: &Path, rel: &str) -> Result<(), PathBuf> {
     if meta.is_file() {
         return if crate::pack::ASSETS.contains(&rel) { Ok(()) } else { Err(path) };
     }
-    if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/licenses") {
+    if !meta.is_dir() || !matches!(rel, "ui" | "ui/fonts" | "ui/lang" | "ui/licenses") {
         return Err(path);
     }
     for entry in std::fs::read_dir(&path).map_err(|_| path.clone())? {
@@ -790,7 +792,7 @@ fn foreign_ui_file_stops_removal() {
 fn remove(dir: &Path) {
     let data = std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("Doga"));
     if !roots_ok(dir, data.as_deref()) {
-        sys::info("Dōga", "The program or data folder is linked or unreadable. Nothing was removed.");
+        sys::info("Dōga", tr("The program or data folder is linked or unreadable. Nothing was removed."));
         return;
     }
     let admin = sys::is_admin();
@@ -801,30 +803,30 @@ fn remove(dir: &Path) {
     };
     let registered = sys::reg_get_str(UNINSTALL_KEY, "InstallLocation").map(PathBuf::from);
     if !dir.join(MARKER).is_file() || registered.as_deref().is_some_and(|r| !same(r, dir)) {
-        sys::info("Dōga", &format!("{} doesn't look like a Dōga installation, so nothing was removed.", dir.display()));
+        sys::info("Dōga", &fill("{folder} doesn't look like a Dōga installation, so nothing was removed.", &[("folder", &dir.display())]));
         return;
     }
     if !no_links(dir, &dir.join("doga.exe")) {
-        sys::info("Dōga", &format!("The installation folder, {}, is a link to another place or can't be read, so nothing was removed.", dir.display()));
+        sys::info("Dōga", &fill("The installation folder, {folder}, is a link to another place or can't be read, so nothing was removed.", &[("folder", &dir.display())]));
         return;
     }
     if let Some(stray) = stray_ui(dir) {
-        sys::info("Dōga", &format!("{} isn't one of Dōga's own files, so nothing was removed. Move it out of Dōga's folder, then uninstall again.", stray.display()));
+        sys::info("Dōga", &fill("{file} isn't one of Dōga's own files, so nothing was removed. Move it out of Dōga's folder, then uninstall again.", &[("file", &stray.display())]));
         return;
     }
-    if !sys::ask("Uninstall Dōga", "Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept. The list of problems is deleted.") {
+    if !sys::ask(tr("Uninstall Dōga"), tr("Remove Dōga from this PC?\n\nYour settings, recent files and resume positions in %APPDATA%\\Doga are kept. The list of problems is deleted.")) {
         return;
     }
     std::thread::sleep(std::time::Duration::from_millis(600));
     // Nothing is touched while Dōga is still open (its files can't be deleted then).
     while in_use(&dir.join("doga.exe")) || in_use(&dir.join("libmpv-2.dll")) {
-        if !sys::ask("Uninstall Dōga", "Dōga is still open.\n\nClose it, then choose Yes to continue. No leaves everything as it is.") {
+        if !sys::ask(tr("Uninstall Dōga"), tr("Dōga is still open.\n\nClose it, then choose Yes to continue. No leaves everything as it is.")) {
             return;
         }
     }
 
     if let Some(stray) = stray_ui(dir) {
-        sys::info("Dōga", &format!("{} appeared in Dōga's folder while it was closing, so nothing was removed. Move it out, then uninstall again.", stray.display()));
+        sys::info("Dōga", &fill("{file} appeared in Dōga's folder while it was closing, so nothing was removed. Move it out, then uninstall again.", &[("file", &stray.display())]));
         return;
     }
     // Files first: only what the installer put there. The marker goes last, and only when the
@@ -868,12 +870,13 @@ fn remove(dir: &Path) {
     // the folder itself, if nothing else is in it
     let _ = std::fs::remove_dir(&dir);
     let mut said = if ok {
-        "Dōga was removed.".to_string()
+        tr("Dōga was removed.").to_string()
     } else {
-        format!("Dōga was unregistered, but some files in {} are in use. Close Dōga and delete the folder.", dir.display())
+        fill("Dōga was unregistered, but some files in {folder} are in use. Close Dōga and delete the folder.", &[("folder", &dir.display())])
     };
     if !forgotten {
-        said += "\n\nThe list of problems couldn't be deleted. It is in %APPDATA%\\Doga\\Problems.";
+        said += "\n\n";
+        said += tr("The list of problems couldn't be deleted. It is in %APPDATA%\\Doga\\Problems.");
     }
     sys::info("Dōga", &said);
 }

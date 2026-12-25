@@ -31,6 +31,8 @@ mod series;
 mod thumbs;
 #[path = "../../../src/trouble.rs"]
 mod trouble;
+#[path = "../../../src/words.rs"]
+mod words;
 mod jni;
 mod win;
 
@@ -42,6 +44,7 @@ use host::{opt_quote, read_settings};
 use mpv::{Ev, Mpv};
 use problem_list::Problem;
 use problems::Detail;
+use words::Lang;
 
 /// Dōga's version: the Windows app's (one version for both), read from its Cargo.toml.
 pub fn version() -> &'static str {
@@ -78,10 +81,13 @@ pub(crate) fn log(msg: &str) {
 }
 
 /// Create, configure and start the engine. `has_file`: a video from the intent follows (`open`).
-pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool) -> Result<(), String> {
+/// `system`: the language the phone is in.
+pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool, system: &str) -> Result<(), String> {
     if APP.get().is_some() {
         return Ok(());
     }
+    let system = Lang::from_tag(system).unwrap_or(Lang::En);
+    words::set(words::chosen(&read_settings(data), system));
     // 0.12.1 and older let the engine write a log of its own here, with the names of videos in it.
     // Not there is the usual answer; anything else is noted (the number only) and tried again next start.
     let old_log = std::fs::remove_file(data.join("mpv.log"));
@@ -93,7 +99,7 @@ pub(crate) fn start(ui: &Path, data: &Path, scale: f32, has_file: bool) -> Resul
     }
     let lib = PathBuf::from("libmpv.so");
     let mpv = Mpv::load(&lib).inspect_err(|_| trouble::note(Problem::Engine, Detail::None))?;
-    configure(&mpv, ui, data, scale, has_file);
+    configure(&mpv, ui, data, scale, has_file, system);
     mpv.tell_errors();
     mpv.initialize().inspect_err(|_| trouble::note(Problem::Engine, Detail::None))?;
     let mpv = Arc::new(mpv);
@@ -145,6 +151,7 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
             Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
                 Some("doga-open") => to_java("open"),
+                Some("doga-lang") => words::set(args.get(1).and_then(|t| Lang::from_tag(t)).unwrap_or(Lang::En)),
                 // Android has the clipboard
                 Some("doga-problem" | "doga-problems") => trouble::message(&mpv, &args, |report| {
                     to_java(&format!("copy {report}"));
@@ -223,7 +230,7 @@ fn event_loop(mpv: Arc<Mpv>, data: PathBuf, thumbs: Sender<thumbs::Req>, posters
     }
 }
 
-fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
+fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool, system: Lang) {
     let p = |x: &Path| x.to_string_lossy().into_owned();
     let settings = read_settings(data);
     m.opt("config", "no");
@@ -312,11 +319,12 @@ fn configure(m: &Mpv, ui: &Path, data: &Path, scale: f32, has_file: bool) {
     m.opt(
         "script-opts",
         &format!(
-            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable=no,doga-platform=android,doga-scale={scale}",
+            "doga-datadir={},doga-uidir={},doga-uifont={ui_font},doga-monofont={mono_font},doga-hasfile={},doga-version={},doga-portable=no,doga-platform=android,doga-scale={scale},doga-syslang={}",
             opt_quote(&p(data)),
             opt_quote(&p(ui)),
             if has_file { "yes" } else { "no" },
             version(),
+            system.tag(),
         ),
     );
 }

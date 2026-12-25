@@ -53,7 +53,7 @@ class Updater(private val activity: Activity, private val data: File) {
     private fun ask(i: Intent) = try { activity.startActivity(i) } catch (e: Exception) {
         busy = false
         problem("update-install")
-        notify("error", e.message ?: "not installed")
+        notify("error", e.message ?: tr("not installed"))
     }
 
     @Volatile private var busy = false
@@ -130,7 +130,7 @@ class Updater(private val activity: Activity, private val data: File) {
         val saved = saved()
         val version = saved.optString("latest")
         val url = saved.optString("apk")
-        if (url.isEmpty() || !allowed(url)) { notify("error", "no update to install"); return }
+        if (url.isEmpty() || !allowed(url)) { notify("error", tr("no update to install")); return }
         busy = true
         thread {
             val apk = File(activity.cacheDir, "Doga.apk")
@@ -159,13 +159,13 @@ class Updater(private val activity: Activity, private val data: File) {
     /** Dōga, the version GitHub named, signed by the key this install was signed with. */
     private fun verify(apk: File, version: String) {
         val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val theirs = archiveInfo(apk.path, flags) ?: throw Stop("the download is not an APK", "update-refused")
-        if (theirs.packageName != activity.packageName) throw Stop("the download is not Dōga", "update-refused")
-        if (theirs.versionName != version) throw Stop("the download is version ${theirs.versionName}, not $version", "update-refused")
-        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Stop("can't read this install's signature", "update-refused")
-        val got = theirs.signingInfo ?: throw Stop("the download is not signed", "update-refused")
+        val theirs = archiveInfo(apk.path, flags) ?: throw Stop(tr("the download is not an APK"), "update-refused")
+        if (theirs.packageName != activity.packageName) throw Stop(tr("the download is not Dōga"), "update-refused")
+        if (theirs.versionName != version) throw Stop(fill("the download is version {version}, not {wanted}", "version" to theirs.versionName, "wanted" to version), "update-refused")
+        val mine = packageInfo(activity.packageName, flags)?.signingInfo ?: throw Stop(tr("can't read this install's signature"), "update-refused")
+        val got = theirs.signingInfo ?: throw Stop(tr("the download is not signed"), "update-refused")
         fun certs(s: android.content.pm.SigningInfo) = s.apkContentsSigners.map { it.toByteArray().toList() }.toSet()
-        if (certs(got) != certs(mine)) throw Stop("the download is not signed with Dōga's key", "update-refused")
+        if (certs(got) != certs(mine)) throw Stop(tr("the download is not signed with Dōga's key"), "update-refused")
     }
 
     private fun commit(apk: File) {
@@ -206,7 +206,7 @@ class Updater(private val activity: Activity, private val data: File) {
                     val why = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                     val cancelled = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, 0) == PackageInstaller.STATUS_FAILURE_ABORTED
                     if (!cancelled) problem("update-install")
-                    notify("error", if (cancelled) "cancelled" else (why ?: "not installed"))
+                    notify("error", if (cancelled) tr("cancelled||the update, by the user") else (why ?: tr("not installed")))
                 }
             }
         }
@@ -239,7 +239,7 @@ class Updater(private val activity: Activity, private val data: File) {
     private fun get(url: String): ByteArray {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Stop("GitHub answered ${c.responseCode}", "update-answer", c.responseCode)
+            if (c.responseCode != 200) throw Stop(fill("GitHub answered {code}", "code" to c.responseCode), "update-answer", c.responseCode)
             return c.inputStream.use { it.readBytes() }
         } finally { c.disconnect() }
     }
@@ -247,27 +247,27 @@ class Updater(private val activity: Activity, private val data: File) {
     private fun download(url: String, to: File, progress: (Int) -> Unit) {
         val c = connect(url)
         try {
-            if (c.responseCode != 200) throw Stop("download failed (${c.responseCode})", "update-answer", c.responseCode)
+            if (c.responseCode != 200) throw Stop(fill("download failed ({why})", "why" to c.responseCode), "update-answer", c.responseCode)
             val total = c.contentLengthLong
             var got = 0L
             var shown = -1
             val part = File(to.path + ".part")
             c.inputStream.use { input ->
-                val file = try { part.outputStream() } catch (e: java.io.IOException) { throw Stop("can't save the download", "update-disk") }
+                val file = try { part.outputStream() } catch (e: java.io.IOException) { throw Stop(tr("can't save the download"), "update-disk") }
                 file.use { out ->
                     val buf = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        try { out.write(buf, 0, n) } catch (e: java.io.IOException) { throw Stop("can't save the download", "update-disk") }
+                        try { out.write(buf, 0, n) } catch (e: java.io.IOException) { throw Stop(tr("can't save the download"), "update-disk") }
                         got += n
                         val pct = if (total > 0) (got * 100 / total).toInt() else 0
                         if (pct != shown) { shown = pct; progress(pct) }
                     }
                 }
             }
-            if (total > 0 && got != total) throw Exception("download cut off")
-            if (!part.renameTo(to)) throw Stop("can't save the download", "update-disk")
+            if (total > 0 && got != total) throw Exception(tr("download interrupted"))
+            if (!part.renameTo(to)) throw Stop(tr("can't save the download"), "update-disk")
         } finally { c.disconnect() }
     }
 

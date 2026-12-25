@@ -9,6 +9,7 @@ use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use crate::win::wide;
+use crate::words::tr;
 
 type Handle = *mut c_void;
 type Hkey = isize;
@@ -846,11 +847,11 @@ pub fn cancel_playlist_question(id: &str) {
 /// No is the default. The host never needs the address or title.
 pub fn ask_playlist(owner: isize, web: bool, id: &str) -> bool {
     let t = wide(OsStr::new(if web {
-        "Allow web streams in this playlist?\n\nSites can see your IP address. Redirects can also reach devices on your home network.\n\nChoose Yes only if you trust this playlist. This applies to all its web streams until you reopen it."
+        tr("Allow web streams in this playlist?\n\nSites can see your IP address. Redirects can also reach devices on your home network.\n\nChoose Yes only if you trust this playlist. This applies to all its web streams until you reopen it.")
     } else {
-        "Allow this playlist to open shared files?\n\nWindows may send sign-in information to another computer. On public Wi-Fi someone could impersonate a home server.\n\nChoose Yes only if you trust this playlist and network. This applies to all its shared files until you reopen it."
+        tr("Allow this playlist to open shared files?\n\nWindows may send sign-in information to another computer. On public Wi-Fi someone could impersonate a home server.\n\nChoose Yes only if you trust this playlist and network. This applies to all its shared files until you reopen it.")
     }));
-    let c = wide(OsStr::new("Dōga · Playlist network access"));
+    let c = wide(OsStr::new(tr("Dōga · Playlist network access")));
     let set = |v| *PLAYLIST_QUESTION.lock().unwrap_or_else(|e| e.into_inner()) = v;
     set(Some((id.to_string(), unsafe { GetCurrentThreadId() })));
     let gap = std::time::Duration::from_millis(unsafe { GetDoubleClickTime() } as u64 + 200);

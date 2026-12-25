@@ -1006,13 +1006,19 @@ local function draw_menu(vw)
   end
   local names, tags = {}, {}
   local tag = K.upper(tr('Default||the file marks this track so'))
+  local details = {}
   local function row_h(t)
-    if t.files then return ROW_H * s end
+    if t.files then
+      names[t] = st.lines(tr('Subtitle files from other apps'), colw - 48 * s, 14 * s, 3)
+      details[t] = st.lines(tr('.ass, .vtt and more · allow file access'), colw - 48 * s, 12 * s, 3)
+      return (ROW_H + 18 * (#names[t] - 1) + 16 * (#details[t] - 1)) * s
+    end
     if not names[t] then
       tags[t] = t.default and text_w(tag, 10 * s) + 16 * s or 0
       names[t] = st.lines(t.off and tr('Off||subtitles') or track_name(t), colw - 52 * s - tags[t], 14 * s, 64)
     end
-    local base = (t.off or track_meta(t) == '') and 36 or ROW_H
+    details[t] = not t.off and track_meta(t) ~= '' and st.lines(track_meta(t), colw - 48 * s, 12 * s, 3) or {}
+    local base = #details[t] == 0 and 36 or ROW_H + 16 * (#details[t] - 1)
     return (base + 18 * (#names[t] - 1)) * s
   end
   local heights = {}
@@ -1049,8 +1055,8 @@ local function draw_menu(vw)
       if t.files then
         if within(cx, y, colw, rh) then fill(rect(cx, y, colw, rh), T.surface2) end
         fill(rect(cx + 12 * s, y, colw - 24 * s, 1 * s), T.line)
-        txt(cx + 36 * s, y + 18 * s, fit(tr('Subtitle files from other apps'), colw - 48 * s, 14 * s), { size = 14, color = T.accentBright })
-        txt(cx + 36 * s, y + 35 * s, fit(tr('.ass, .vtt and more · allow file access'), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
+        for i, l in ipairs(names[t]) do txt(cx + 36 * s, y + 18 * i * s, l, { size = 14, color = T.accentBright }) end
+        for i, l in ipairs(details[t]) do txt(cx + 36 * s, y + (1 + 18 * #names[t] + 16 * i) * s, l, { size = 12, weight = 500, color = T.muted }) end
         zone('files-access', cx, y, colw, rh)
         y = y + rh
       else
@@ -1068,8 +1074,8 @@ local function draw_menu(vw)
         stroke(rect(tx, my - 7 * s, tagw - 8 * s, 14 * s), T.lineStrong, 1 * s)
         txt(tx + (tagw - 8 * s) / 2, my, tag, { size = 9, weight = 600, an = 5, color = T.muted })
       end
-      if not t.off and track_meta(t) ~= '' then
-        txt(cx + 36 * s, y + (35 + 18 * (#names[t] - 1)) * s, fit(track_meta(t), colw - 48 * s, 12 * s), { size = 12, weight = 500, color = T.muted })
+      for i, l in ipairs(details[t]) do
+        txt(cx + 36 * s, y + (19 + 18 * (#names[t] - 1) + 16 * i) * s, l, { size = 12, weight = 500, color = T.muted })
       end
       zone('trk', cx, y, colw, rh, { kind = c.kind, id = t.id })
       y = y + rh
@@ -1089,11 +1095,14 @@ local function draw_panel()
   -- head: the two tabs, the current one underlined
   local tab = st.tab or 'playlist'
   local tx = x0 + 16 * s
-  for _, tb in ipairs({ { 'playlist', K.upper(tr('Playlist')) }, { 'continue', K.upper(tr('Continue watching')) } }) do
+  local tabs = { { 'playlist', K.upper(tr('Playlist')) }, { 'continue', K.upper(tr('Continue watching')) } }
+  local all = tabs[1][2] .. tabs[2][2]
+  local k = math.min(1, (pw - 132 * s - 1.5 * K.len(all)) / text_w(all, 11 * s))
+  for _, tb in ipairs(tabs) do
     local on = tab == tb[1]
-    local tw = text_w(tb[2], 11 * s) + 1.5 * K.len(tb[2])
+    local tw = text_w(tb[2], 11 * k * s) + 1.5 * K.len(tb[2])
     local hov = within(tx - 8 * s, y0, tw + 16 * s, TOP_H * s)
-    txt(tx, y0 + 24 * s, tb[2], { size = 11, weight = 600, color = (on or hov) and T.ink or T.muted, extra = '\\fsp1.5' })
+    txt(tx, y0 + 24 * s, tb[2], { size = 11 * k, weight = 600, color = (on or hov) and T.ink or T.muted, extra = '\\fsp1.5' })
     if on then fill(rect(tx, y0 + TOP_H * s - 2 * s, tw, 2 * s), T.accent) end
     zone('pl-tab', tx - 8 * s, y0, tw + 16 * s, TOP_H * s, { tab = tb[1] })
     tx = tx + tw + 24 * s
@@ -1103,9 +1112,6 @@ local function draw_panel()
   ibtn('pl-close', st.w - 44 * s, y0 + 4 * s, 'close')
   fill(rect(x0, y0 + TOP_H * s, pw, 1 * s), T.line)
   -- foot
-  local foot_h = 56 * s
-  local fy = st.h - foot_h
-  fill(rect(x0, fy, pw, 1 * s), T.line)
   local n = #st.playlist
   local line1, line2
   if tab == 'continue' then
@@ -1118,8 +1124,11 @@ local function draw_panel()
     line1 = trn('{n} videos', n)
     line2 = n > 0 and tr('Drag to reorder') or OPT.android and tr('Open a file to start') or tr('Open a file, or drop one here')
   end
-  txt(x0 + 16 * s, fy + 18 * s, fit(line1, pw - 32 * s, 12 * s), { size = 12, color = T.muted })
-  txt(x0 + 16 * s, fy + 37 * s, fit(line2, pw - 32 * s, 12 * s), { size = 12, color = T.ink })
+  local foot = { st.lines(line1, pw - 32 * s, 12 * s, 2), st.lines(line2, pw - 32 * s, 12 * s, 3) }
+  local fy = st.h - (56 + 17 * (#foot[1] + #foot[2] - 2)) * s
+  fill(rect(x0, fy, pw, 1 * s), T.line)
+  for i, l in ipairs(foot[1]) do txt(x0 + 16 * s, fy + (1 + 17 * i) * s, l, { size = 12, color = T.muted }) end
+  for i, l in ipairs(foot[2]) do txt(x0 + 16 * s, fy + (20 + 17 * (#foot[1] + i - 2)) * s + 17 * s, l, { size = 12, color = T.ink }) end
   if tab == 'continue' then CW.draw(x0, pw, y0 + TOP_H * s, fy); return end
   -- rows
   local ly, lh = y0 + TOP_H * s + 4 * s, fy - y0 - TOP_H * s - 8 * s
@@ -1229,6 +1238,7 @@ end
 local function draw_skip(vw, vis, now)
   local c = cfg.skip_button and not st.idle and st.dur > 0 and st.chapter and st.chapter >= 0 and st.chapters[st.chapter + 1]
   local label = c and skip_label(c.title)
+  st.skip_up = nil
   if not label then st.skip_key = nil; return end
   -- the countdown starts when the chapter does (again if it is entered again)
   local key = (st.path or '') .. '#' .. st.chapter
@@ -1249,6 +1259,8 @@ local function draw_skip(vw, vis, now)
   local bw, bh = text_w(label, 14 * s) + 66 * s, 44 * s
   local x = vw - 24 * s - bw
   local y = vis and (st.vh - st.bar_h() * s - 16 * s - bh) or (st.vh - 32 * s - bh)
+  st.skip_up = st.resumed_y(vis, now) and x < 32 * s + st.resumed_w() or nil
+  if st.skip_up then y = y - bh - 8 * s end
   local hov = within(x, y, bw, bh)
   if hov then
     fill(cut(x, y, bw, bh, 8 * s), T.accent)
@@ -1273,6 +1285,14 @@ function st.resumed_y(vis, now)
   local s = st.s
   return vis and (st.vh - st.bar_h() * s - 16 * s - 44 * s) or (st.vh - 32 * s - 44 * s)
 end
+-- how wide it is, and the size of its letters
+function st.resumed_w()
+  local s, key = st.s, OPT.android and '' or hotkey_label('start-over') -- no keyboard on a phone
+  local words = tr('Resumed at {time}', { time = short_time(st.resumed.pos) }) .. tr('Start over')
+  local rest = (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
+  local z = st.small(words, st.w - 48 * s - rest, 14)
+  return text_w(words, z * s) + rest, z
+end
 local function draw_resumed(vw, vis, now)
   local rs = st.resumed
   if not rs or now > rs.until_t or st.idle then return end
@@ -1280,18 +1300,18 @@ local function draw_resumed(vw, vis, now)
   local lead = tr('Resumed at {time}', { time = short_time(rs.pos) })
   local action = tr('Start over')
   local key = OPT.android and '' or hotkey_label('start-over') -- no keyboard on a phone
-  local bw = text_w(lead, 14 * s) + text_w(action, 14 * s) + (key ~= '' and text_w(key, 12 * s) + 22 * s or 0) + 50 * s
+  local bw, z = st.resumed_w()
   local bh = 44 * s
   local x = 24 * s
   local y = st.resumed_y(vis, now)
   local hov = within(x, y, bw, bh)
   fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.scrim, hov and 0 or SCRIM_A)
   stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
-  txt(x + 18 * s, y + bh / 2, lead, { size = 14 })
-  local ax = x + 18 * s + text_w(lead, 14 * s) + 18 * s
-  txt(ax, y + bh / 2, action, { size = 14, weight = 600, color = T.accentBright })
+  txt(x + 18 * s, y + bh / 2, lead, { size = z })
+  local ax = x + 18 * s + text_w(lead, z * s) + 18 * s
+  txt(ax, y + bh / 2, action, { size = z, weight = 600, color = T.accentBright })
   if key ~= '' then
-    local kx = ax + text_w(action, 14 * s) + 10 * s
+    local kx = ax + text_w(action, z * s) + 10 * s
     local kw = text_w(key, 12 * s) + 12 * s
     stroke(rect(kx, y + bh / 2 - 10 * s, kw, 20 * s), T.lineStrong, 1 * s)
     txt(kx + kw / 2, y + bh / 2, key, { size = 11, weight = 600, an = 5, color = T.muted })
@@ -1305,20 +1325,24 @@ function st.draw_ended(vis, now)
   local s = st.s
   local lead, action = tr('Dōga didn’t close properly last time'), tr('See Problems')
   local w1, w2 = text_w(lead, 14 * s), text_w(action, 14 * s)
-  if w1 + w2 + 76 * s > st.w then lead, action = fit(lead, st.w - 84 * s, 14 * s), '' end -- a narrow window
-  w1, w2 = text_w(lead, 14 * s), action == '' and 0 or w2 + 16 * s
-  local bw, bh = w1 + w2 + 36 * s, 44 * s
+  local lines = { lead }
+  if w1 + w2 + 76 * s > st.w then -- a narrow window
+    lines, action, w1 = K.lines(lead, st.w - 84 * s, 14 * s, 4), '', 0
+    for _, l in ipairs(lines) do w1 = math.max(w1, text_w(l, 14 * s)) end
+  end
+  w2 = action == '' and 0 or w2 + 16 * s
+  local bw, bh = w1 + w2 + 36 * s, (44 + 18 * (#lines - 1)) * s
   local x, y = 24 * s, (vis and (st.vh - st.bar_h() * s - 16 * s) or (st.vh - 32 * s)) - bh
   if st.idle or st.demo_idle then -- on the start screen under what may stand at the top left
     local u = math.min(st.w / 1280, st.h / 720)
     x, y = 42 * u, math.max(28 * u + 40 * s, 74 * u + (st.update and 44 * s or 0), (st.lib_bottom or 0) + 8 * s)
   elseif st.resumed_y(vis, now) then
-    y = y - bh - 8 * s
+    y = y - (st.skip_up and 104 or 52) * s
   end
   local hov = within(x, y, bw, bh)
   fill(cut(x, y, bw, bh, 8 * s), hov and T.surface2 or T.surface1)
   stroke(cut(x, y, bw, bh, 8 * s), hov and T.accent or T.lineStrong, 1.5 * s)
-  txt(x + 18 * s, y + bh / 2, lead, { size = 14 })
+  for i, l in ipairs(lines) do txt(x + 18 * s, y + (4 + 18 * i) * s, l, { size = 14 }) end
   txt(x + 18 * s + w1 + 16 * s, y + bh / 2, action, { size = 14, weight = 600, color = T.accentBright })
   zone('ended', x, y, bw, bh)
 end
@@ -1438,19 +1462,25 @@ local function draw_info(vw)
   local x, y = 16 * s, TOP_H * s + 16 * s
   local conv = state == 'Tone-mapped'
   state = K.upper(tr(state))
-  local w = 12 * s + 16 * s + text_w(state, 11 * s) * 1.1 + 12 * s + text_w(detail, 12 * s) + 16 * s
-  fill(cut(x, y, w, 28 * s, 4 * s), T.surface1)
-  stroke(cut(x, y, w, 28 * s, 4 * s), T.line, 1 * s)
+  local sw = text_w(state, 11 * s) + 0.8 * K.len(state)
+  local w = 12 * s + 16 * s + sw + 12 * s + text_w(detail, 12 * s) + 16 * s
+  local under = w > vw - 32 * s and st.lines(detail, vw - 74 * s, 12 * s, 3) or nil -- too narrow for one line
+  if under then w = vw - 32 * s end
+  local bh = (28 + 18 * (under and #under or 0)) * s
+  fill(cut(x, y, w, bh, 4 * s), T.surface1)
+  stroke(cut(x, y, w, bh, 4 * s), T.line, 1 * s)
   fill(diamond(x + 14 * s, y + 14 * s, 4.5 * s), conv and T.danger or T.signal)
   txt(x + 26 * s, y + 14 * s, state, { size = 11, weight = 600, color = conv and T.danger or T.ink, extra = '\\fsp0.8' })
-  txt(x + 26 * s + text_w(state, 11 * s) * 1.1 + 12 * s, y + 14 * s, detail, { size = 12, weight = 500, color = T.muted })
+  for i, l in ipairs(under or { detail }) do
+    txt(under and x + 26 * s or x + 26 * s + sw + 12 * s, y + (14 + (under and 18 * i or 0)) * s, l, { size = 12, weight = 500, color = T.muted })
+  end
   local a = selected('audio')
   local lines = {
     tr('Audio') .. '  ' .. (a and (track_name(a) .. ' · ' .. track_meta(a)) or tr('none||audio')),
     tr('File') .. '  ' .. basename(st.path or ''),
   }
   for i, l in ipairs(lines) do
-    local ly = y + 28 * s + 10 * s + (i - 1) * 24 * s
+    local ly = y + bh + 10 * s + (i - 1) * 24 * s
     fill(rect(x, ly, math.min(vw - 32 * s, text_w(l, 12 * s) + 20 * s), 22 * s), T.scrim, SCRIM_A)
     txt(x + 10 * s, ly + 11 * s, fit(l, vw - 52 * s, 12 * s), { size = 12, weight = 500 })
   end
@@ -1512,10 +1542,13 @@ local function draw_idle(vw)
     l1 = name_y + 30 * u + 10 * s + isz * s
     l2 = l1 + isz * s * 1.5
   end
-  txt(gx + 4 * u, l1, tr('Plays the file exactly as it was made.'), { size = isz, color = T.ink, an = 1, alpha = a1 })
+  local says = tr('Plays the file exactly as it was made.')
+  -- the recent files have the right half to themselves
+  local room = (vw >= 860 * s and cfg.recents and (st.cont or #recent > 0) and vw / 2 or vw) - gx - 4 * u - 12 * s
+  txt(gx + 4 * u, l1, says, { size = isz * math.min(1, room / text_w(says, isz * s)), color = T.ink, an = 1, alpha = a1 })
   local instr = OPT.android and tr('Tap here to open a video.')
     or tr('Drop a file anywhere, or press  {key}  to open one.', { key = hotkey_label('open') })
-  txt(gx + 4 * u, l2, instr, { size = isz, color = T.muted, an = 1, alpha = a1 })
+  txt(gx + 4 * u, l2, instr, { size = isz * math.min(1, room / text_w(instr, isz * s)), color = T.muted, an = 1, alpha = a1 })
   zone('idle-open', gx, l2 - isz * s - 6 * s, text_w(instr, isz * s), isz * s + 12 * s)
   local by = h - 64 * u
 
@@ -1641,6 +1674,12 @@ end
 local CM_W, CM_SUB_W, CM_ROW, CM_HEAD, CM_SEP, CM_PAD = 248, 300, 32, 26, 9, 6
 
 local function radio(label, on, fn, meta) return { label = label, radio = true, on = on, fn = fn, meta = meta } end
+
+-- The size of the letters where a short text has only `room`: smaller, down to 6 tenths, before it's cut.
+function st.small(s, room, size, mono, spaced)
+  local k = (room - (spaced or 0) * K.len(s)) / math.max(1, text_w(s, size * st.s, mono))
+  return size * math.max(0.6, math.min(1, k * 0.998))
+end
 
 -- "For every file": a preferred language for audio / subtitles, stored in settings and
 -- applied through mpv's alang / slang, so new files pick it automatically.
@@ -1867,7 +1906,7 @@ function st.cm_width(items, w)
     end
     items.w, items.w_s = need, s
   end
-  return math.min(math.max(w, math.min(math.ceil(items.w), 420)) * s, st.w - 8 * s)
+  return math.min(math.max(w, math.min(math.ceil(items.w), 560)) * s, st.w - 8 * s)
 end
 
 local function cm_place(x, y, w, h)
@@ -1933,7 +1972,7 @@ local function cm_panel(items, x, y, w, level)
     if it.sep then
       fill(rect(x + 10 * s, ry + rh / 2, w - 20 * s, 1 * s), T.line)
     elseif it.header then
-      txt(x + 14 * s, ry + rh / 2 + 2 * s, it.header, { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' })
+      txt(x + 14 * s, ry + rh / 2 + 2 * s, it.header, { size = st.small(it.header, w - 28 * s, 10, false, 1.5), weight = 600, color = T.muted, extra = '\\fsp1.5' })
     else
       local open = level == 1 and st.cm.sub and st.cm.sub.index == i
       local hov = (within(x, ry, w, rh) or open) and not it.disabled
@@ -1959,12 +1998,15 @@ local function cm_panel(items, x, y, w, level)
       end
       local k = not OPT.android and it.key or nil -- no keyboard on a phone: no shortcuts to show
       local tail = k or it.value or it.meta
+      -- a remark is left out before the line itself is cut
+      if tail and tail == it.meta and not it.radio and text_w(it.label, 14 * s) + text_w(tail, 12 * s) + 12 * s > right - x - 32 * s then tail = nil end
       if tail then
         local key = k ~= nil
         txt(right, cy, tail, { size = 12, weight = key and 600 or 400, an = 6, color = it.disabled and T.faint or T.muted })
         right = right - text_w(tail, 12 * s) - 12 * s
       end
-      txt(x + 32 * s, cy, fit(it.label, right - x - 32 * s, 14 * s), { size = 14, color = it.disabled and T.faint or (((it.radio or it.continuation) and it.on) and T.accentBright or T.ink) })
+      local z = st.small(it.label, right - x - 32 * s, 14)
+      txt(x + 32 * s, cy, fit(it.label, right - x - 32 * s, z * s), { size = z, color = it.disabled and T.faint or (((it.radio or it.continuation) and it.on) and T.accentBright or T.ink) })
       zone('cm-item', x, ry, w, rh, { level = level, i = i })
       for _, b in ipairs(steps or {}) do zone('cm-step', b[1] - 3 * s, ry, 28 * s, rh, { level = level, i = i, d = b[2] }) end
       rows[i] = { y = ry, h = rh }
@@ -2240,15 +2282,17 @@ end
 local function sbutton(clip, id, x, y, label, data, primary)
   local s = st.s
   local w, h = text_w(label, 13 * s) + 32 * s, 32 * s
+  local k = 1 -- smaller letters where even a page's whole width is too little
+  if st.settings and w > (st.set_w or w) then k, w = (st.set_w - 32 * s) / (w - 32 * s), st.set_w end
   x = x - w
   local hov = within(x, y, w, h)
   if primary then
     fill(cut(x, y, w, h, 4 * s), hov and T.accentStrong or T.accent, 0, clip)
-    txt(x + w / 2, y + h / 2, label, { size = 13, weight = 600, an = 5, color = T.onAccent, extra = clip })
+    txt(x + w / 2, y + h / 2, label, { size = 13 * k, weight = 600, an = 5, color = T.onAccent, extra = clip })
   else
     fill(cut(x, y, w, h, 4 * s), hov and T.line or T.surface2, 0, clip)
     stroke(cut(x, y, w, h, 4 * s), T.lineStrong, 1 * s, 0, clip)
-    txt(x + w / 2, y + h / 2, label, { size = 13, weight = 500, an = 5, extra = clip })
+    txt(x + w / 2, y + h / 2, label, { size = 13 * k, weight = 500, an = 5, extra = clip })
   end
   zone(id, x, y, w, h, data)
   return w
@@ -2275,13 +2319,14 @@ function st.draw_error_card(x, y, maxw)
   local er, s = st.error, st.s
   local title, why = tr('Couldn’t play “{file}”', { file = er.file or tr('this file') }), tr(er.msg, er.with)
   local w = math.min(maxw, math.max(text_w(title, 15 * s), text_w(why, 13 * s)) + 56 * s)
-  local lines = wrap(why, w - 56 * s, 13 * s, 4)
-  local h = (54 + 18 * #lines) * s
+  local lines, head = wrap(why, w - 56 * s, 13 * s, 4), wrap(title, w - 56 * s, 15 * s, 3)
+  local down = 20 * (#head - 1)
+  local h = (54 + 18 * #lines + down) * s
   fill(cut(x, y, w, h, 8 * s), T.surface1)
   stroke(cut(x, y, w, h, 8 * s), T.danger, 1.5 * s)
   fill(diamond(x + 22 * s, y + 26 * s, 5 * s), T.danger)
-  txt(x + 38 * s, y + 26 * s, fit(title, w - 56 * s, 15 * s), { size = 15, weight = 600 })
-  for i, l in ipairs(lines) do txt(x + 38 * s, y + (32 + 18 * i) * s, l, { size = 13, color = T.muted }) end
+  for i, l in ipairs(head) do txt(x + 38 * s, y + (6 + 20 * i) * s, l, { size = 15, weight = 600 }) end
+  for i, l in ipairs(lines) do txt(x + 38 * s, y + (32 + down + 18 * i) * s, l, { size = 13, color = T.muted }) end
   zone('error-card', x, y, w, h)
   return y + h
 end
@@ -2576,31 +2621,38 @@ local function section_rows(name)
       sbutton(clip, 'set-keys-reset', x + w, y + 2 * s, reset)
     end }
     for _, h in ipairs(HOTKEYS) do
-      rows[#rows + 1] = { h = 44, draw = function(x, y, w, clip)
-        local waiting = st.capture == h.id
-        local k = key_of(h)
-        local custom = cfg.keys[h.id] ~= nil
-        if within(x, y, w, 44 * s) or waiting then fill(rect(x - 8 * s, y, w + 16 * s, 44 * s), T.surface2, 0, clip) end
-        local label = waiting and tr('Press a key…') or key_label(k)
-        local kw = text_w(label, 13 * s) + 24 * s
+      local waiting = st.capture == h.id
+      local k = key_of(h)
+      local custom = cfg.keys[h.id] ~= nil
+      local label = waiting and tr('Press a key…') or key_label(k)
+      local kw = text_w(label, 13 * s) + 24 * s
+      local changed = custom and not waiting and tr('changed||hotkey') or nil
+      -- what it does goes on in the next line; with little room beside the key it stands above it
+      local room = st.set_w - kw - 12 * s - (changed and text_w(changed, 11 * s) + 12 * s or 0)
+      local above = room < 130 * s
+      local lines = wrap(tr(h.label), above and st.set_w or room, 14 * s, 4)
+      local top = above and 18 * #lines + 4 or math.max(0, 9 * (#lines - 2))
+      local rh = 44 + (above and top or 2 * top)
+      rows[#rows + 1] = { h = rh, draw = function(x, y, w, clip)
+        if within(x, y, w, rh * s) or waiting then fill(rect(x - 8 * s, y, w + 16 * s, rh * s), T.surface2, 0, clip) end
         local kx = x + w - kw
-        local changed = custom and not waiting and tr('changed||hotkey') or nil
-        local room = kx - x - 12 * s - (changed and text_w(changed, 11 * s) + 12 * s or 0)
-        local lines = wrap(tr(h.label), room, 14 * s, 2)
-        for i, l in ipairs(lines) do txt(x, y + (22 + 18 * (i - 1) - 9 * (#lines - 1)) * s, l, { size = 14, extra = clip }) end
+        for i, l in ipairs(lines) do txt(x, y + (above and 18 * i - 4 or rh / 2 + 18 * (i - 1) - 9 * (#lines - 1)) * s, l, { size = 14, extra = clip }) end
+        zone('set-key', x - 8 * s, y, w + 16 * s, rh * s, { id = h.id })
+        y = y + top * s
         fill(cut(kx, y + 7 * s, kw, 30 * s, 4 * s), waiting and T.accent or T.surface1, 0, clip)
         stroke(cut(kx, y + 7 * s, kw, 30 * s, 4 * s), waiting and T.accent or (custom and T.accent or T.lineStrong), 1 * s, 0, clip)
         txt(kx + kw / 2, y + 22 * s, label, { size = 13, weight = 600, an = 5, color = waiting and T.onAccent or (k == '' and T.faint or T.ink), extra = clip })
         if changed then txt(kx - 12 * s, y + 22 * s, changed, { size = 11, an = 6, color = T.accent, extra = clip }) end
-        zone('set-key', x - 8 * s, y, w + 16 * s, 44 * s, { id = h.id })
       end }
     end
   elseif name == 'About' then
-    rows[#rows + 1] = { h = 132, draw = function(x, y, w, clip)
+    local says = wrap(tr('Plays the file exactly as it was made.'), st.set_w, 14 * s, 3)
+    local ah = 132 + 18 * (#says - 1)
+    rows[#rows + 1] = { h = ah, draw = function(x, y, w, clip)
       txt(x, y + 76 * s, 'Dōga', { size = 48, weight = 600, brand = true, an = 1, extra = clip })
       txt(x + text_w('Dōga', 48 * s, false, true) + 16 * s, y + 70 * s, 'v' .. OPT.version, { size = 14, mono = true, an = 1, color = T.accentBright, extra = clip })
-      txt(x, y + 102 * s, tr('Plays the file exactly as it was made.'), { size = 14, color = T.muted, extra = clip })
-      fill(rect(x, y + 132 * s - 1 * s, w, 1 * s), T.line, 0, clip)
+      for i, l in ipairs(says) do txt(x, y + (84 + 18 * i) * s, l, { size = 14, color = T.muted, extra = clip }) end
+      fill(rect(x, y + ah * s - 1 * s, w, 1 * s), T.line, 0, clip)
     end }
     do
       local status = st.update_status or st.update and tr('Version {version} is available', { version = st.update.version })
@@ -2657,16 +2709,21 @@ local function draw_settings()
   if pw >= 420 * s then kctx():motif(cx - 16 * s - 72 * s, py + 28 * s, 72 * s, 8 * s, T.lineStrong) end
   fill(rect(px, py + 64 * s, pw, 1 * s), T.line)
   -- nav
-  local nw = narrow and (pw - 24 * s) / 3 or 176 * s
+  local per = 3 -- tabs side by side where it's narrow: as many as this language's words allow
+  for _, name in ipairs(narrow and SECTIONS or {}) do
+    while per > 1 and st.small(tr(name), (pw - 24 * s) / per - 36 * s, 14) < 11 do per = per - 1 end
+  end
+  local nw = narrow and (pw - 24 * s) / per or 176 * s
   local nh = math.min(42 * s, (ph - 84 * s) / #SECTIONS) -- closer together on a phone held sideways
-  local tabs = math.ceil(#SECTIONS / 3) * 42 * s
+  local tabs = math.ceil(#SECTIONS / per) * 42 * s
   for i, name in ipairs(SECTIONS) do
     local nx, y = px + 12 * s, py + 76 * s + (i - 1) * nh
-    if narrow then nx, y = nx + (i - 1) % 3 * nw, py + 72 * s + math.floor((i - 1) / 3) * 42 * s end
+    if narrow then nx, y = nx + (i - 1) % per * nw, py + 72 * s + math.floor((i - 1) / per) * 42 * s end
     local on = S.section == name
     if on or within(nx, y, nw, 40 * s) then fill(rect(nx, y, nw, 40 * s), T.surface2) end
     if on then fill(diamond(nx + 16 * s, y + 20 * s, 4.5 * s), T.accent) end
-    txt(nx + 32 * s, y + 20 * s, fit(tr(name), nw - 36 * s, 14 * s), { size = 14, weight = on and 600 or 400, color = on and T.accentBright or T.ink })
+    local z = st.small(tr(name), nw - 36 * s, 14)
+    txt(nx + 32 * s, y + 20 * s, fit(tr(name), nw - 36 * s, z * s), { size = z, weight = on and 600 or 400, color = on and T.accentBright or T.ink })
     zone('set-nav', nx, y, nw, 40 * s, { name = name })
   end
   -- content (scrolls, clipped)
@@ -3342,28 +3399,37 @@ do
     local items = CW.list()
     local n = #items
     -- toolbar: sort on the left; Previous and Clear on the right, each only when it has something to do
-    local cy = top + 20 * s
+    local cy, bar_h = top + 20 * s, 40 * s
     do
       local cur = SORTS[1][2]
       for _, o in ipairs(SORTS) do if o[1] == cfg.cw_sort then cur = o[2] end end
       local label, sort = K.upper(tr(cur)), K.upper(tr('Sort||order of a list'))
       local lx = x0 + 16 * s
-      local w1 = text_w(sort, 11 * s) + 1.5 * K.len(sort)
-      local w2 = text_w(label, 11 * s) + 1.5 * K.len(label)
+      local z = st.small(sort .. label, pw - 60 * s, 11, false, 1.5)
+      local w1 = text_w(sort, z * s) + 1.5 * K.len(sort)
+      local w2 = text_w(label, z * s) + 1.5 * K.len(label)
       local zx, zy, zw, zh = lx - 6 * s, cy - 14 * s, w1 + 8 * s + w2 + 26 * s, 28 * s
+      -- the links on the right go under it where both don't fit into one line in this language
+      local links = 0
+      for _, l in ipairs({ n > 0 and tr('Clear||a list, to empty it') or '', #CW.backups() > 0 and tr('Previous||earlier lists') or '' }) do
+        l = K.upper(l)
+        if l ~= '' then links = links + text_w(l, 11 * s) + 1.5 * K.len(l) + 20 * s end
+      end
+      if links > 0 and zx + zw + links + 8 * s > x0 + pw - 16 * s then bar_h = 68 * s end
       local on = within(zx, zy, zw, zh) or (st.cm and st.cm.cw == 'sort')
-      txt(lx, cy, sort, { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
-      txt(lx + w1 + 8 * s, cy, label, { size = 11, weight = 600, color = on and T.accentBright or T.ink, extra = '\\fsp1.5' })
+      txt(lx, cy, sort, { size = z, weight = 600, color = T.muted, extra = '\\fsp1.5' })
+      txt(lx + w1 + 8 * s, cy, label, { size = z, weight = 600, color = on and T.accentBright or T.ink, extra = '\\fsp1.5' })
       local cx = lx + w1 + 8 * s + w2 + 10 * s
       stroke(poly({ cx - 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s, cx + 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s }), on and T.accentBright or T.muted, 1.5 * s)
       zone('cw-sort', zx, zy, zw, zh)
+      cy = cy + bar_h - 40 * s
     end
     local rx = x0 + pw - 16 * s
     if n > 0 then rx = link('cw-clear', rx, cy, K.upper(tr('Clear||a list, to empty it'))) - 20 * s end
     if #CW.backups() > 0 then link('cw-prev', rx, cy, K.upper(tr('Previous||earlier lists'))) end
-    fill(rect(x0, top + 40 * s, pw, 1 * s), T.line)
+    fill(rect(x0, top + bar_h, pw, 1 * s), T.line)
     -- rows
-    local ly = top + 44 * s
+    local ly = top + bar_h + 4 * s
     local lh = bottom - ly - 4 * s
     local rh = ROW * s
     CW.scroll = math.max(0, math.min(CW.scroll, math.max(0, n * rh - lh)))
@@ -3390,8 +3456,8 @@ do
         local tx = px + bw + 12 * s
         local tw = x0 + pw - 16 * s - tx
         txt(tx, y + 18 * s, fit(clean_title(e.path), tw, 14 * s), { size = 14, extra = clip })
-        txt(tx, y + 38 * s, (cur and K.upper(tr('Now||this video is playing')) .. ' · ' or '') .. short_time(pos) .. ' / ' .. short_time(dur),
-          { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = clip })
+        local far = (cur and K.upper(tr('Now||this video is playing')) .. ' · ' or '') .. short_time(pos) .. ' / ' .. short_time(dur)
+        txt(tx, y + 38 * s, far, { size = st.small(far, tw, 12, true), mono = true, weight = 500, color = cur and T.accent or T.muted, extra = clip })
         txt(tx, y + 56 * s, tr('{time} left', { time = short_time(dur - pos) }), { size = 12, color = T.muted, extra = clip })
         zone('cw-row', x0, vy0, pw, vy1 - vy0, { path = e.path })
         CW.moment(e.path, pos, cur)
@@ -3959,17 +4025,25 @@ end
     local sort
     for _, e in ipairs(SORTS) do if e[1] == o.sort then sort = tr(e[2]) end end
     local any = false
-    for _, b in ipairs({ { 'sort', tr('Sort||order of a list') }, { 'dirs', tr('Directories') }, { 'types', tr('Type||of files') }, { 'status', tr('Status||watched or not') } }) do
+    local menus = { { 'sort', tr('Sort||order of a list') }, { 'dirs', tr('Directories') }, { 'types', tr('Type||of files') }, { 'status', tr('Status||watched or not') } }
+    local need = 0
+    for _, b in ipairs(menus) do
+      local p = sel[b[1]]
+      if not narrow then b[2] = b[1] == 'sort' and tr('Sort: {order}', { order = sort }) or p and fit(table.concat(p, ', '), 240 * s, 13 * s) or b[2] end
+      need = need + text_w(b[2], 13 * s)
+    end
+    -- the letters are smaller where there's no room for all four
+    local z = 13 * math.min(1, (W - 2 * x - 4 * (2 * pad + 13 * s) - 3 * gap) / need)
+    for _, b in ipairs(menus) do
       local kind, label, p = b[1], b[2], sel[b[1]]
       any = any or p ~= nil
-      if not narrow then label = kind == 'sort' and tr('Sort: {order}', { order = sort }) or p and fit(table.concat(p, ', '), 170 * s, 13 * s) or label end
-      local tw = text_w(label, 13 * s)
+      local tw = text_w(label, z * s)
       local w = tw + 2 * pad + 13 * s
       local on = p or kind == 'sort' and o.sort ~= 'folder'
       local hot = (not st.cm and within(x, y, w, h)) or (st.cm and st.cm.lib == kind)
       fill(cut(x, by, w, bh, 4 * s), hot and T.surface2 or T.surface1)
       stroke(cut(x, by, w, bh, 4 * s), on and T.accent or hot and T.lineStrong or T.line, 1 * s)
-      txt(x + pad, by + bh / 2, label, { size = 13, weight = 500, color = on and T.accentBright or T.ink })
+      txt(x + pad, by + bh / 2, label, { size = z, weight = 500, color = on and T.accentBright or T.ink })
       local cx, cy = x + w - pad - 2 * s, by + bh / 2
       stroke(poly({ cx - 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s, cx + 3.5 * s, cy - 1.5 * s, cx, cy + 2 * s }), on and T.accentBright or T.muted, 1.5 * s)
       zone('lib-menu', x - gap / 2, y, w + gap, h, { kind = kind, x = x })
@@ -4109,15 +4183,15 @@ end
         if cur or (not st.cm and within(x, vy0, rw, vy1 - vy0)) then fill(rect(x + 4 * s, y, rw - 8 * s, rh), T.surface2, 0, a.clip) end
         zone('lib-row', x, vy0, rw, vy1 - vy0, { it = it })
         local px, py = r(x + 16 * s), r(y + 7 * s)
-        local tx, tr = px + bw + 12 * s, x + rw - 16 * s -- where the text starts and ends
+        local tx, right = px + bw + 12 * s, x + rw - 16 * s -- where the text starts and ends
         if it.kind == 'file' then
           fill(rect(px, py, bw, bh), T.surface1, 0, a.clip)
           if part then
             fill(rect(px, py + bh + 3 * s, bw, 2 * s), T.line, 0, a.clip)
             fill(rect(px, py + bh + 3 * s, r(bw * part), 2 * s), T.accent, 0, a.clip)
           end
-          if seen then tick(tr - 18 * s, y + 27 * s, a.clip); tr = tr - 28 * s end
-          txt(tx, y + 26 * s, fit(clean_title(it.path), tr - tx, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = a.clip })
+          if seen then tick(right - 18 * s, y + 27 * s, a.clip); right = right - 28 * s end
+          txt(tx, y + 26 * s, fit(clean_title(it.path), right - tx, 14 * s), { size = 14, color = seen and T.muted or T.ink, extra = a.clip })
           txt(tx, y + 47 * s, meta, { size = 12, mono = true, weight = 500, color = cur and T.accent or T.muted, extra = a.clip })
           CW.moment(it.path, t, cur)
           pics = true
@@ -4126,21 +4200,22 @@ end
           local ix, iy = px + bw / 2 - 12 * s, py + bh / 2 - 12 * s
           stroke(poly({ ix + 3.5 * s, iy + 5.5 * s, ix + 10 * s, iy + 5.5 * s, ix + 12 * s, iy + 8 * s, ix + 20.5 * s, iy + 8 * s,
             ix + 20.5 * s, iy + 18.5 * s, ix + 3.5 * s, iy + 18.5 * s }), it.gone and T.muted or T.accent, 1.75 * s, 0, a.clip)
-          tr = tr - 28 * s
+          right = right - 28 * s
           local cy = y + rh / 2
           if it.kind == 'root' then
-            local cx = tr + 18 * s
+            local cx = right + 18 * s
             for _, d in ipairs({ 1, -1 }) do
               stroke(poly({ cx - 5 * s, cy - 5 * s * d, cx + 5 * s, cy + 5 * s * d }), T.muted, 1.5 * s, 0, a.clip)
             end
             zone('lib-remove', x + rw - 56 * s, vy0, 56 * s, vy1 - vy0, { it = it })
           else
-            stroke(poly({ tr + 14 * s, cy - 5 * s, tr + 19 * s, cy, tr + 14 * s, cy + 5 * s, tr + 19 * s, cy }), T.muted, 1.5 * s, 0, a.clip)
+            stroke(poly({ right + 14 * s, cy - 5 * s, right + 19 * s, cy, right + 14 * s, cy + 5 * s, right + 19 * s, cy }), T.muted, 1.5 * s, 0, a.clip)
           end
           meta = it.gone and tr('Can’t be reached right now') or it.n and count(it.n) or nil
           if it.kind == 'root' then meta = (meta and meta .. ' · ' or '') .. it.path end
-          txt(tx, y + (meta and 26 or 36) * s, fit(it.name, tr - tx, 14 * s), { size = 14, weight = 500, extra = a.clip })
-          if meta then txt(tx, y + 47 * s, fit(meta, tr - tx, 12 * s), { size = 12, color = T.muted, extra = a.clip }) end
+          txt(tx, y + (meta and 26 or 36) * s, fit(it.name, right - tx, 14 * s), { size = 14, weight = 500, extra = a.clip })
+          local z = it.gone and st.small(meta, right - tx, 12) or 12
+          if meta then txt(tx, y + 47 * s, fit(meta, right - tx, z * s), { size = z, color = T.muted, extra = a.clip }) end
         end
       end
     end
@@ -4208,9 +4283,13 @@ end
       local px = W < 600 * s and 15 or 18
       local need = text_w(tr('Library') .. tr('Directories'), px * s) + text_w(tr('Add||a folder') .. tr('Scan||folders for videos'), 13 * s) + (56 + 32 + 20 + 64 + 32) * s
       if need > W then by = HEAD * s + 8 * s end
+    elseif pick and pick.path then
+      local room = W - (56 + 16 + 32 + 12) * s - text_w(tr('Add this folder'), 13 * s)
+      if text_w(title, 18 * s) > room or text_w(sub, 12 * s) > room then by = HEAD * s + 8 * s end
     end
     if pick then
-      if pick.path then rx = rx - sbutton('', 'lib-here', rx, 16 * s, tr('Add this folder'), nil, true) - 12 * s end
+      if pick.path then rx = rx - sbutton('', 'lib-here', rx, by, tr('Add this folder'), nil, true) - 12 * s end
+      if by > HEAD * s then rx = W - 16 * s end
     elseif #dirs > 0 then
       if not at then rx = rx - sbutton('', 'lib-add', rx, by, tr('Add||a folder'), nil, true) - 8 * s end
       rx = rx - sbutton('', 'lib-scan', rx, by, tr('Scan||folders for videos')) - 12 * s
@@ -4232,7 +4311,8 @@ end
         tx = tx + tw + 20 * s
       end
     end
-    txt(56 * s, 48 * s, fit(sub, rx - 56 * s, 12 * s), { size = 12, color = T.muted })
+    local z = st.small(sub, rx - 56 * s, 12)
+    txt(56 * s, 48 * s, fit(sub, rx - 56 * s, z * s), { size = z, color = T.muted })
     if rx - tx > 120 * s then kctx():motif(rx - 84 * s, 28 * s, 72 * s, 8 * s, T.lineStrong) end
 
     local y = HEAD * s + 8 * s + (by > HEAD * s and 40 * s or 0)
