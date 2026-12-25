@@ -489,7 +489,7 @@
   "downloading {version}": "正在下载 {version}",
   "external||a track in a file of its own": "外部",
   "failed||the update": "失败",
-  "for kinds Windows shows none for, like .flv": "用于 Windows 不显示的类型，例如 .flv",
+  "for kinds Windows shows none for, like .flv": "用于 Windows 不显示缩略图的类型，例如 .flv",
   "forced||subtitles": "强制",
   "from the file||aspect ratio": "取自文件",
   "image||subtitles": "图形",
