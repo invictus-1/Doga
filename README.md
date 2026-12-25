@@ -68,7 +68,7 @@ The video in these pictures is a set of test clips drawn for this page.
 
 Open with right-click › Settings… or **Ctrl+,**. The video keeps playing dimmed behind it.
 
-- **General:** theme; resume where you stopped; build the playlist from the folder; the Skip opening/ending button; recent files on the start screen; whether Clear in Continue watching keeps a backup; always on top; the screenshots folder.
+- **General:** theme; language (English, Deutsch, Español, Русский, 中文, 日本語 and 한국어, or the same as Windows); resume where you stopped; build the playlist from the folder; the Skip opening/ending button; recent files on the start screen; whether Clear in Continue watching keeps a backup; always on top; the screenshots folder.
 - **Playback:** seek step for ← → (3–30 s); hardware decoding (the picture is identical either way); your preferred audio and subtitle languages, with Clear; the same tracks for a whole series.
 - **Subtitles:** size (80–130%); whether dialogue moves above the controls.
 - **Audio:** volume on launch (remember or always 100%); audio delay; output device.
