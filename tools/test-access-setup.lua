@@ -1,0 +1,40 @@
+-- SPDX-License-Identifier: GPL-3.0-only
+-- Run by `cargo test` (src/lua_test.rs), after ui/installer.lua. What a screen reader is told by Setup,
+-- and that its presses are clicks.
+local clock, told, asked = 100, nil, {}
+mp.get_time = function() return clock end
+mp.commandv = function(...)
+  local a = { ... }
+  if a[3] == 'doga-access' then told = a[4] else asked[#asked + 1] = table.concat(a, ' ') end
+end
+st.w, st.h, st.t0, st.dir = 880, 560, 0, 'C:/made up/Doga'
+render()
+assert(not told, 'told without being asked')
+local before = ov.data
+messages['doga-access']('on')
+assert(ov.data == before, 'drawn differently while a reader listens')
+local function look()
+  clock = clock + 1
+  render()
+  local by, news = {}, nil
+  for line in told:gmatch('[^\n]+') do
+    local f = {}
+    for x in (line .. '\t'):gmatch('([^\t]*)\t') do f[#f + 1] = x end
+    if #f == 13 then by[f[12]] = { n = f[1], role = f[3], flags = f[4], value = f[11], help = f[13] } else news = f[3] end
+  end
+  return by, news
+end
+local by = look()
+assert(by['Install to, C:\\made up\\Doga'])
+assert(by['Desktop shortcut'].role == 'k' and by['Desktop shortcut'].flags == 'pO')
+messages['doga-access-do']('press', by['Desktop shortcut'].n)
+assert(st.desktop == false and look()['Desktop shortcut'].flags == 'po')
+asked = {}
+messages['doga-access-do']('press', look()['Install'].n)
+assert(asked[1]:find('setup-install', 1, true) and st.screen == 'installing')
+st.shown = 0.42
+local now, news = look()
+assert(news == 'Installing' and now['Preparing'].role == 'p' and now['Preparing'].value == '=42', 'progress')
+messages['setup-done']('error', 'Made up reason')
+now, news = look()
+assert(news:find('couldn’t finish. Made up reason', 1, true) and now['Try again'], news)

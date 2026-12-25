@@ -231,6 +231,14 @@ fn clicks() {
     page("doga", "clicks");
 }
 #[test]
+fn screen_readers() {
+    page("doga", "access");
+}
+#[test]
+fn screen_readers_in_setup() {
+    page("installer", "access-setup");
+}
+#[test]
 fn many_chapters() {
     page("doga", "chapters");
 }

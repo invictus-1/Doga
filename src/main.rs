@@ -6,6 +6,7 @@
 // folder/series detection and the Open dialog. The on-screen chrome lives in ui/doga.lua.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod access;
 mod explorer;
 mod host;
 mod ipc;
@@ -288,6 +289,7 @@ fn run_player() {
             Ev::FileLoaded => fill_when_all_are_here(&mpv, &data, &opened),
             Ev::Error(part, text) => trouble::from_engine(&part, &text),
             Ev::ClientMessage(args) => match args.first().map(String::as_str) {
+                Some("doga-access" | "doga-access-at") => access::told(&args),
                 Some("doga-open") => open_dialog(&mpv, &data),
                 Some("doga-scan") => library::spawn_scan(mpv.clone(), data.clone(), args[1..].to_vec()),
                 Some("doga-lib-add") => add_folder_dialog(&mpv),

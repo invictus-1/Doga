@@ -266,6 +266,36 @@ local function hit()
   end
 end
 
+-- For screen readers (access.lua). While one listens, what is drawn is also noted in words, and st.ax is
+-- there; st.telling says that this drawing is one of those. Otherwise these stay as they are above.
+do
+  local txt0, zone0, fit0 = txt, zone, fit
+  function st.listen(A)
+    st.ax = A
+    if not A then txt, zone, fit = txt0, zone0, fit0; return end
+    st.say = A.say -- stays: a message is also said when the page rests again
+    txt = function(x, y, s, o)
+      if x < st.w then A.text(x, y, s, o, st.s) end -- (a very small window has no room for all of it)
+      txt0(x, y, s, o)
+    end
+    zone = function(...) zone0(...); A.zone(zones[#zones]) end
+    fit = function(s, ...)
+      local cut = fit0(s, ...)
+      if cut ~= s then A.whole[cut] = s end
+      return cut
+    end
+  end
+  -- What nobody sees right now: told, not drawn. soon: it comes as soon as the pointer moves there.
+  function st.aside(draw, soon)
+    local o, z, th = out, zones, st.thumb_want
+    out, zones = {}, {}
+    st.ax.away(soon and 'soon' or true)
+    draw()
+    st.ax.away(false)
+    out, zones, st.thumb_want = o, z, th
+  end
+end
+
 ---------------------------------------------------------------------------
 -- Tracks
 ---------------------------------------------------------------------------
@@ -335,6 +365,7 @@ local nudge_audio, delay_text -- forward: audio delay (Settings section)
 local function osd(icon_name, lead, value, meta, opts)
   st.osd = { icon = icon_name, lead = lead, value = value, meta = meta, bar = opts and opts.bar, off = opts and opts.off }
   st.osd_until = mp.get_time() + 1.2
+  if st.say then st.say_osd() end
   render()
 end
 
@@ -1045,6 +1076,7 @@ local function draw_menu(vw)
   zone('menu', px, py, pw, ph)
   for ci, c in ipairs(cols) do
     local cx = px + pad + (ci - 1) * (colw + gap)
+    if st.telling then st.ax.open(c.kind == 'audio' and tr('Audio') or tr('Subtitles'), #c.items == 0 and tr('None in this file||tracks') or nil) end
     txt(cx + 12 * s, py + pad + 7 * s, K.upper(c.label), { size = 11, weight = 600, color = T.muted, extra = '\\fsp1.5' })
     local y = py + pad + 22 * s
     if #c.items == 0 then
@@ -1081,6 +1113,7 @@ local function draw_menu(vw)
       y = y + rh
       end
     end
+    if st.telling then st.ax.close() end
   end
 end
 
@@ -1149,6 +1182,7 @@ local function draw_panel()
   end
   st.scroll = math.max(0, math.min(st.scroll, max_scroll))
   zone('pl-list', x0, ly, pw, lh)
+  if st.telling then st.tell_rows('pl-row', st.playlist, rh, lh) end
   local clip = string.format('\\clip(%d,%d,%d,%d)', r(x0), r(ly), r(st.w), r(ly + lh))
   local drag = st.drag and st.drag.id == 'row' and st.drag.moved and st.drag
   -- only the rows in view (one spare each side; the test below is the exact one)
@@ -2273,7 +2307,7 @@ local function seg(ctx_clip, id, x, y, opts, current, data, maxw)
       local font, fs = K.font_of(o[3], OPT.android)
       fill(cut(cx, cy, widths[i], h, 4 * s), on and T.accent or (hov and T.line or T.surface2), 0, ctx_clip)
       txt(cx + widths[i] / 2, cy + h / 2, o[1], { size = 13, weight = on and 600 or 500, an = 5, color = on and T.onAccent or T.ink, extra = ctx_clip, font = font, fs = fs })
-      zone('set-seg', cx, cy, widths[i], h, { id = id, value = o[2], extra = data })
+      zone('set-seg', cx, cy, widths[i], h, { id = id, value = o[2], extra = data, on = on })
       cx = cx + widths[i] + gap
     end
   end
@@ -2335,7 +2369,9 @@ end
 function st.measure(control)
   local keep_out, keep_zones = out, zones
   out, zones = {}, {}
+  if st.telling then st.ax.hush(true) end
   control(0, 0, '')
+  if st.telling then st.ax.hush(false) end
   local w, h = 0, 32 * st.s
   for _, z in ipairs(zones) do w, h = math.max(w, -z.x), math.max(h, z.y + z.h) end
   out, zones = keep_out, keep_zones
@@ -2358,7 +2394,7 @@ local function row(label, desc, control, h)
   local bottom = #lines > 0 and dy + 18 * (#lines - 1) or dy - 22
   local cy = under and bottom + 16 or 16
   local rh = math.max(not st.set_narrow and h or not control and bottom + 24 or 0, not st.set_narrow and 64 or 0, bottom + 20, control and cy + ch / s + 16 or 0)
-  return { h = rh, draw = function(x, y, _, clip)
+  return { h = rh, name = label, help = desc, draw = function(x, y, _, clip)
     for i, l in ipairs(names) do txt(x, y + (ty + 18 * (i - 1)) * s, l, { size = 14, weight = 500, extra = clip }) end
     for i, l in ipairs(lines) do txt(x, y + (dy + 18 * (i - 1)) * s, l, { size = 12, color = T.muted, extra = clip }) end
     if control then control(x + w, y + cy * s, clip) end
@@ -2748,6 +2784,7 @@ local function draw_settings()
   local y = y0 - S.scroll
   for _, rw in ipairs(rows) do
     local rh = rw.h * s
+    if st.telling and rw.name then st.ax.open(rw.name, rw.help) end
     if y + rh > y0 and y < y0 + h0 then
       local nz = #zones
       rw.draw(x0, y, w0, clip)
@@ -2757,7 +2794,10 @@ local function draw_settings()
         local top, bot = math.max(z.y, y0), math.min(z.y + z.h, y0 + h0)
         if bot <= top then z.w = 0 else z.y, z.h = top, bot - top end
       end
+    elseif st.telling then
+      st.aside(function() rw.draw(x0, y, w0, clip) end)
     end
+    if st.telling and rw.name then st.ax.close() end
     y = y + rh
   end
   if S.max_scroll > 0 then -- thin scroll indicator
@@ -2844,6 +2884,7 @@ render = function()
   st.cm_rects = nil
   local now = mp.get_time()
   local vw = st.w - panel_w()
+  st.telling = st.ax and st.ax.begin()
   if st.L.on then
     was_visible = controls_visible(now)
     st.L.draw() -- covers everything
@@ -2858,6 +2899,8 @@ render = function()
       draw_top(vw)
       draw_bar(vw)
       if st.menu and not st.sheet_top() then draw_menu(vw) end
+    elseif st.telling then
+      st.aside(function() draw_top(vw); draw_bar(vw) end, true)
     end
     if st.info then draw_info(vw) end
     draw_skip(vw, vis, now)
@@ -2866,9 +2909,12 @@ render = function()
   if not st.L.on then st.draw_ended(was_visible, now) end
   if st.panel and not st.L.on then draw_panel() end
   if st.menu and st.sheet_top() and not st.idle and was_visible and not st.L.on then draw_menu(vw) end
+  if st.telling then st.ax.hush(true) end -- a message is said once, not told as a part of the page
   draw_osd(now)
+  if st.telling then st.ax.hush(false) end
   if st.cm then draw_context_menu() end
   if st.settings then draw_settings() end
+  if st.telling then st.ax.finish(); st.telling = nil end
   if intro.frame_t0 and not st.idle then
     local t = now - intro.frame_t0
     if t < 0.7 then kctx():intro_frame(t, st.w, st.h) else intro.frame_t0 = nil end
@@ -3434,6 +3480,7 @@ do
     local rh = ROW * s
     CW.scroll = math.max(0, math.min(CW.scroll, math.max(0, n * rh - lh)))
     local clip = string.format('\\clip(%d,%d,%d,%d)', r(x0), r(ly), r(st.w), r(ly + lh))
+    if st.telling then st.tell_rows('cw-row', items, rh, lh) end
     local bw, bh = r(PW * s / 2) * 2, r(PH * s / 2) * 2
     local first = math.max(1, math.floor(CW.scroll / rh))
     local last = math.min(n, math.ceil((CW.scroll + lh) / rh) + 1)
@@ -4084,6 +4131,16 @@ end
     end
     total = total + 16 * s
     L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
+    if st.telling then
+      local all = {}
+      for i, grp in ipairs(groups) do
+        if grp.name then all[#all + 1] = { group = grp, top = tops[i], h = head_of(grp) } end
+        for k, it in ipairs(files_of(grp)) do
+          all[#all + 1] = { it = it, top = tops[i] + head_of(grp) + math.floor((k - 1) / cols) * rh, h = rh, meta = select(4, state(it.path)) }
+        end
+      end
+      st.tell_rows('lib-row', all, 0, a.h)
+    end
     for i, grp in ipairs(groups) do
       local gy = a.y + tops[i] - L.scroll
       local files, head = files_of(grp), head_of(grp)
@@ -4171,6 +4228,14 @@ end
     L.scroll = math.max(0, math.min(L.scroll, math.max(0, total - a.h)))
     local bw, bh = r(PW * s / 2) * 2, r(PH * s / 2) * 2
     local pics = false
+    if st.telling then
+      local all = {}
+      for i, it in ipairs(items) do
+        all[i] = { it = it, top = math.floor((i - 1) / cols) * rh, h = rh, meta = it.kind == 'file' and select(4, state(it.path))
+          or it.gone and tr('Can’t be reached right now') or it.n and count(it.n) or nil }
+      end
+      st.tell_rows('lib-row', all, 0, a.h)
+    end
     local first = math.floor(L.scroll / rh) * cols + 1
     local last = math.min(#items, math.ceil((L.scroll + a.h) / rh) * cols)
     for i = first, last do
@@ -4591,6 +4656,8 @@ local function change_volume(delta)
   if mp.get_property_bool('mute') then mp.set_property_bool('mute', false) end
   osd('vol', tr('Volume'), nil, nil, { bar = r(v) })
 end
+
+st.change_volume = change_volume
 
 mp.add_key_binding(nil, 'cycle-audio', function() cycle('audio', 1) end)
 mp.add_key_binding(nil, 'cycle-audio-back', function() cycle('audio', -1) end)
@@ -5017,6 +5084,7 @@ mp.register_event('end-file', function(e)
   st.error = { file = name, msg = st.blocked or why, with = with }
   msg.info('could not play a file:', e.file_error or '', '->', st.error.msg)
   osd('info', tr('Couldn’t play'), name or tr('this file'), nil, { off = true })
+  if st.say then st.say(tr('Couldn’t play “{file}”', { file = name or tr('this file') }) .. '. ' .. tr(st.error.msg, with), 'error ' .. (e.playlist_entry_id or 0)) end
   render()
 end)
 
@@ -5109,6 +5177,292 @@ mp.register_script_message('doga-syslang', function(tag) -- the phone's language
   OPT.syslang = tag
   if not K.words.known(cfg.lang) then st.speak() end
 end)
+
+---------------------------------------------------------------------------
+-- What a screen reader is told, and what its presses do (access.lua). Not on the phone.
+---------------------------------------------------------------------------
+if not OPT.android then (function() -- (a function: the page is close to the 200 locals Lua allows in one)
+  local A = require 'access'
+  local rows = {} -- the rows of the lists by their keys, to find each one's place when it is drawn
+  local MOST = 500 -- rows told on each side of what is in sight
+
+  -- One thing keeps its key while its place changes, and is found again by it.
+  local function key_of_zone(z)
+    local d, id = z.data or {}, z.id
+    if id == 'pl-row' then
+      local e = st.playlist[d.i]
+      return id .. ' ' .. tostring(e and e.id or d.i)
+    elseif id == 'cm-item' or id == 'cm-step' then
+      local cm = st.cm
+      local list = cm and (d.level == 1 and cm.items or d.level == 2 and cm.sub and cm.sub.items)
+      return id .. d.level .. ' ' .. d.i .. ' ' .. (list and list[d.i] and list[d.i].label or '') .. (d.d or '')
+    elseif d.it then return id .. ' ' .. d.it.kind .. ' ' .. (d.it.path or d.it.name)
+    elseif d.g then return id .. ' ' .. d.g.dir end
+    local t = { id }
+    for _, k in ipairs({ 'i', 'path', 'tab', 'name', 'id', 'kind', 'value', 'word', 'url', 'd' }) do
+      if d[k] ~= nil then t[#t + 1] = tostring(d[k]) end
+    end
+    return table.concat(t, ' ')
+  end
+
+  -- The rows of the playlist, of "Continue watching", of the Library and of Directories: each with its
+  -- name and state, `h` high (or as it says itself), in a part `room` high.
+  function st.tell_rows(id, list, h, room)
+    local kids, first = {}, 1
+    local scroll = id == 'pl-row' and st.scroll or id == 'cw-row' and CW.scroll or st.L.scroll
+    if #list > 2 * MOST then
+      if h > 0 then first = math.floor(scroll / h) + 1
+      else for i, e in ipairs(list) do if e.top <= scroll then first = i else break end end end
+      first = math.max(1, first - MOST)
+    end
+    for i = first, math.min(#list, first + 2 * MOST) do
+      local e, n = list[i], { role = 'r', press = true, away = true, at = i, of = #list }
+      local top, high = e.top or (i - 1) * h, e.h or h
+      if id == 'pl-row' then
+        local title, token = entry_info(e)
+        local cur = e.current or e.playing
+        local rec = not cur and recent_for(e.filename) or nil
+        n.key, n.chosen = id .. ' ' .. tostring(e.id or i), cur and true or false
+        n.name = (token and token ~= '' and token .. ' ' or '') .. title
+        n.more = cur and tr('Now||this video is playing') or rec and (rec.watched or rec.seen) and tr('Watched')
+          or rec and rec.pos and rec.pos > 5 and tr('Stopped at {time}', { time = short_time(rec.pos) }) or nil
+      elseif id == 'cw-row' then
+        n.key, n.name = id .. ' ' .. e.path, clean_title(e.path)
+        n.chosen = not st.idle and e.path == st.path
+        n.more = n.chosen and tr('Now||this video is playing') or tr('{time} left', { time = short_time(e.dur - e.pos) })
+      elseif e.group then
+        n.key, n.role = 'lib-group ' .. e.group.dir, 'b'
+        n.name, n.more, n.open = e.group.name, trn('{n} videos', #e.group.files), not e.group.closed
+      else
+        local it = e.it
+        n.key = id .. ' ' .. it.kind .. ' ' .. (it.path or it.name)
+        n.name = it.kind == 'file' and clean_title(it.path) or it.name
+        n.more, n.chosen = e.meta, not st.idle and it.kind == 'file' and it.path == st.path
+        if n.chosen then n.more = tr('Now||this video is playing') end
+        if it.kind == 'root' then
+          n.kids = { { key = 'lib-remove root ' .. it.path, role = 'b', press = true, name = tr('Remove') .. ' ' .. it.name } }
+          rows[n.kids[1].key] = n.kids[1]
+        end
+      end
+      n.scroll = function()
+        local to = math.max(0, top + high / 2 - room / 2)
+        if id == 'pl-row' then st.scroll = to elseif id == 'cw-row' then CW.scroll = to else st.L.scroll = to end
+      end
+      rows[n.key] = n
+      kids[#kids + 1] = n
+    end
+    st.ax.list({ key = 'list ' .. id, role = 'l', kids = kids,
+      name = id == 'pl-row' and tr('Playlist') or id == 'cw-row' and tr('Continue watching') or st.L.tab == 'library' and tr('Library') or tr('Directories') })
+  end
+
+  -- a menu's lines, those out of sight too
+  local function menu_rows(level)
+    local cm = st.cm
+    local box = level == 1 and cm or cm.sub
+    local kids = {}
+    for i, it in ipairs(box.items) do
+      if it.sep or it.continuation then -- (a long name goes on in the next line)
+      elseif it.header or it.disabled and not it.fn then
+        -- (the first header and what a question adds to it are the menu's name)
+        if not (level == 1 and cm.items[1].header and (i == 1 or it.disabled)) then
+          kids[#kids + 1] = { key = 'cm-head' .. level .. ' ' .. i, role = 'x', name = it.header or it.label }
+        end
+      else
+        local n = { key = 'cm-item' .. level .. ' ' .. i .. ' ' .. it.label, role = 'i', name = it.label, press = true, dead = it.disabled, away = true }
+        if it.radio then n.role, n.chosen = 'c', it.on and true or false
+        elseif it.check ~= nil then n.role, n.on = 'k', it.check and true or false
+        elseif it.sub then n.open = cm.sub ~= nil and cm.sub.index == i end
+        if it.vol then
+          n.more = tr('{n}%', { n = it.vol })
+          n.kids = {}
+          for _, d in ipairs({ -5, 5 }) do
+            local k = { key = 'cm-step' .. level .. ' ' .. i .. ' ' .. it.label .. d, role = 'b', press = true, name = d < 0 and tr('Volume down') or tr('Volume up') }
+            n.kids[#n.kids + 1], rows[k.key] = k, k
+          end
+        else n.more, n.help = it.value or it.meta, it.key end
+        for j = i + 1, #box.items do -- the whole name
+          if not box.items[j].continuation then break end
+          n.name = n.name .. ' ' .. box.items[j].label
+        end
+        n.scroll = function() box.first = i end
+        rows[n.key] = n
+        kids[#kids + 1] = n
+        if level == 1 and n.open and cm.sub then
+          n.kids = { { key = 'cm-sub', role = 'm', name = it.label, kids = menu_rows(2) } }
+        end
+      end
+    end
+    return kids
+  end
+
+  local function track(kind)
+    if kind == 'audio' and st.mix then return tr('All tracks') end
+    local t = selected(kind)
+    return t and track_name(t) or kind == 'sub' and tr('Off||subtitles') or tr('none||audio')
+  end
+  local function b(name, o) o = o or {}; o.role, o.name, o.press = o.role or 'b', name, true; return o end
+
+  -- What the place of a click is. nil: only a background. false: told elsewhere.
+  local KIND = {
+    play = function() return b(st.paused and tr('Play||the video') or tr('Pause||the video')) end,
+    back = function() return b(tr('Seek back')) end,
+    fwd = function() return b(tr('Seek forward')) end,
+    mute = function() return b(tr('Mute'), { role = 'k', on = st.mute and true or false }) end,
+    full = function() return b(tr('Fullscreen'), { role = 'k', on = st.fs and true or false }) end,
+    info = function() return b(tr('Info'), { role = 'k', on = st.info and true or false }) end,
+    playlist = function() return b(tr('Playlist'), { role = 'k', on = st.panel and true or false }) end,
+    -- where the video is comes by itself (doga-access-at), or this would be another page every second
+    seek = function() return st.dur > 0 and { role = 's', name = tr('Position||in the video'), at = 1 } or false end,
+    vol = function() return { role = 's', name = tr('Volume'), at = 2, value = tostring(r(st.volume)) } end,
+    ['chip-audio'] = function() return b(tr('Audio'), { more = track('audio'), open = st.menu == 'chip-audio' }) end,
+    ['chip-sub'] = function() return b(tr('Subtitles'), { more = track('sub'), open = st.menu == 'chip-sub' }) end,
+    trk = function(z)
+      local on
+      if z.data.id == 'no' then on = not selected('sub') else on = (selected(z.data.kind) or {}).id == z.data.id end
+      return { role = 'c', press = true, chosen = on and true or false }
+    end,
+    ['pl-tab'] = function(z)
+      return b(z.data.tab == 'playlist' and tr('Playlist') or tr('Continue watching'), { role = 't', chosen = (st.tab or 'playlist') == z.data.tab })
+    end,
+    ['pl-open'] = function() return b(tr('Open file')) end,
+    ['pl-close'] = function() return b(tr('Close')) end,
+    ['idle-open'] = function() return b(tr('Open file')) end,
+    ['recent'] = function() return { role = 'r', press = true } end,
+    ['recent-clear'] = function() return b(tr('Clear recent files')) end,
+    update = function() return { role = 'b', press = true, dead = st.update and st.update.state == 'downloading' } end,
+    ['lib-up'] = function() return b(tr('Back||to the page before')) end,
+    ['lib-tab'] = function(z) -- (how many videos stands in its place too, and is no part of it)
+      return b(z.data.tab == 'library' and tr('Library') or tr('Directories'), { role = 't', only = true, chosen = st.L.tab == z.data.tab })
+    end,
+    ['lib-reset'] = function() return b(tr('Show all||videos')) end,
+    ['set-close'] = function() return b(tr('Close')) end,
+    ['set-nav'] = function(z) return { role = 't', press = true, chosen = st.settings.section == z.data.name } end,
+    ['set-theme'] = function(z) return b(THEMES[z.data.i].name, { role = 'c', chosen = z.data.i == theme_i }) end,
+    ['set-seg'] = function(z) return { role = 'c', press = true, chosen = z.data.on and true or false } end,
+    ['set-device'] = function(z) return { role = 'c', press = true, chosen = z.data.name == (mp.get_property('audio-device') or 'auto') } end,
+    cm = function() -- the first is the menu, the second what opened beside it, which is told inside
+      if rows.menu then return false end
+      rows.menu = true
+      return { bare = true, kids = menu_rows(1) }
+    end,
+  }
+  for _, id in ipairs({ 'topbar', 'menu', 'panel', 'pl-list', 'idle', 'lib', 'set-panel', 'set-content', 'set-backdrop' }) do KIND[id] = function() end end
+  for _, id in ipairs({ 'bar', 'pl-row', 'cw-row', 'lib-row', 'lib-group', 'lib-remove', 'cm-item', 'cm-step' }) do KIND[id] = function() return false end end
+
+  local page = { render = render }
+  function page.kind(z)
+    local key = key_of_zone(z)
+    local row = rows[key]
+    if row and z.w > 0 then row.x, row.y, row.w, row.h, row.away = z.x, z.y, z.w, z.h, false end
+    local n
+    if KIND[z.id] then n = KIND[z.id](z) else n = { role = 'b', press = true } end
+    if n then n.key = key end
+    return n
+  end
+  -- Only the layer on top is told: elsewhere a click would just close it.
+  function page.front(all)
+    local from, to = 1, #all
+    local top = st.settings and 'set-backdrop' or st.cm and 'cm' or st.menu and 'menu'
+    for i, it in ipairs(all) do if it.z and it.z.id == top then from = i; break end end
+    if top == 'menu' then
+      for i = from, #all do if all[i].close then to = i end end
+    end
+    return from, to
+  end
+  local function key(name) return function() mp.command('script-binding doga/' .. name) end end
+  function page.over()
+    if st.settings then return { key = 'settings', role = 'd', name = tr('Settings') } end
+    if st.cm then
+      local head, more = st.cm.items[1] and st.cm.items[1].header, nil
+      for _, it in ipairs(st.cm.items) do if head and it.disabled and not it.fn then more = it.label end end -- what a question adds
+      return { key = 'menu ' .. (head or ''), role = 'm', name = head or tr('Menu'), more = more, kids = { b(tr('Close'), { key = 'close', act = key('escape') }) } }
+    end
+    if st.menu then return { key = 'tracks', role = 'm', name = tr('Audio') .. ', ' .. tr('Subtitles'), kids = { b(tr('Close'), { key = 'close', act = key('escape') }) } } end
+  end
+  -- What nothing on the page shows: the menu of the right mouse button, and the volume where a narrow
+  -- window has no room for it (the wheel sets it there).
+  function page.more(all)
+    if st.settings or st.cm or st.menu or st.L.on then return {} end
+    local more, vol = { b(tr('Menu'), { key = 'more', act = key('context-menu') }) }, st.idle
+    for _, it in ipairs(all) do vol = vol or it.z and it.z.id == 'vol' end
+    if not vol then more[2] = KIND.vol(); more[2].key = 'vol' end
+    return more
+  end
+
+  local function find(node)
+    for i = #zones, 1, -1 do
+      local z = zones[i]
+      if z.w > 0 and z.h > 0 and key_of_zone(z) == node.key then return z end
+    end
+  end
+  local function show(node)
+    st.last_move, st.inside = mp.get_time(), true -- the controls come, as with the mouse
+    render()
+    local z = find(node)
+    if z then return z end
+    if node.scroll then node.scroll()
+    elseif st.settings and node.mid then
+      for _, c in ipairs(zones) do
+        if c.id == 'set-content' then st.settings.scroll = page.scrolled + node.mid - (c.y + c.h / 2); break end
+      end
+    end
+    render()
+    return find(node)
+  end
+  function page.act(what, node, value)
+    if what == 'set' then
+      value = tonumber(value)
+      if not value or value ~= value then return end
+      if node.at == 1 and st.dur > 0 then
+        mp.commandv('seek', math.max(0, math.min(st.dur, value)), 'absolute+exact')
+      elseif node.at == 2 then
+        st.change_volume(math.max(0, math.min(150, value)) - (mp.get_property_number('volume') or 100))
+      end
+      return
+    end
+    if node.act then
+      if what == 'press' then node.act(); render() end
+      return
+    end
+    local x, y, inside = st.mx, st.my, st.inside
+    local z = show(node)
+    if not z or what ~= 'press' or not node.press then st.inside = inside; return end
+    st.mx, st.my = z.x + z.w / 2, z.y + z.h / 2
+    render() -- what is under the pointer may have changed with it
+    z = hit()
+    if z and key_of_zone(z) == node.key then
+      on_left({ event = 'press' })
+      if z.id == 'pl-row' then on_left({ event = 'press' }) end -- a double click plays it
+    end
+    if not st.cm then st.mx, st.my, st.inside = x, y, inside end -- (a menu follows the pointer)
+    render()
+  end
+
+  local clock
+  function page.listen(on)
+    st.listen(on and A or nil)
+    if clock then clock:kill(); clock = nil end
+    if on then
+      local last
+      local function at()
+        local now = string.format('%.1f\t%.1f', st.idle and 0 or st.pos, st.idle and 0 or st.dur)
+        if now ~= last then last = now; mp.commandv('script-message-to', 'main', 'doga-access-at', now) end
+      end
+      clock = mp.add_periodic_timer(0.5, at)
+      at()
+    end
+  end
+  function page.told() rows = {}; page.scrolled = st.settings and st.settings.scroll or 0 end
+
+  function st.say_osd()
+    local o, all = st.osd, {}
+    for _, w in ipairs({ o.lead or '', o.value or '', o.meta or '' }) do if w ~= '' then all[#all + 1] = w end end
+    local words = table.concat(all, ', ')
+    -- a volume is said each time; how far a download is only once
+    A.say(o.bar and words .. ' ' .. tr('{n}%', { n = o.bar }) or words, (o.value or o.lead == tr('Update||a newer Dōga')) and words or nil)
+  end
+  A.start(page)
+end)() end
 
 ---------------------------------------------------------------------------
 -- Startup

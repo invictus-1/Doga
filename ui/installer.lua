@@ -64,8 +64,12 @@ local function hit()
 end
 local function hovering(id) local z = hit(); return z and z.id == id end
 
+local A = require 'access' -- screen readers
 local function go(screen)
   st.screen, st.screen_t0 = screen, mp.get_time()
+  A.say(screen == 'installing' and (OPT.existing and tr('Updating') or tr('Installing'))
+    or screen == 'done' and (OPT.existing and tr('Dōga is up to date.') or tr('Dōga is installed.'))
+    or screen == 'error' and tr('Setup couldn’t finish') .. '. ' .. (st.err or '') or '')
 end
 
 ---------------------------------------------------------------------------
@@ -114,16 +118,20 @@ local function render()
   zones = {}
   local s, W, H = st.s, st.w, st.h
   local ctx = K.new({ s = s, T = T, theme = TH, ui = OPT.ui, mono = OPT.mono, zones = zones })
+  local telling = A.on and A.begin() -- a screen reader listens: this drawing is also told in words
+  if telling then A.wrap(ctx) end
   local now = mp.get_time()
   local t = now - st.t0
   local ts = now - st.screen_t0
 
   ctx:fill(K.rect(0, 0, W, H), T.surface0)
   local bw = math.min(W * 0.48, 420 * s)
+  A.hush(telling) -- letters flying in, one by one: the window's title says the same
   ctx:intro_blocks(t, { x = W - bw, y = 0, w = bw, h = bw * 0.6 })
 
   local x0 = 48 * s
   ctx:intro_name(t, 'Dōga', x0, 118 * s, 56, 0.3)
+  A.hush(false)
   local a_head = 255 - K.span(t, 0.8, 1.1) * 255
   ctx:txt(x0, 152 * s, tr('Plays the file exactly as it was made.'), { size = 14, color = T.muted, alpha = a_head })
   local tag = 'v' .. OPT.version .. (OPT.existing and '  ·  ' .. tr('update||setup brings a newer Dōga') or '') .. (OPT.dry and '  ·  dry run' or '')
@@ -170,6 +178,10 @@ local function render()
   elseif st.screen == 'installing' then
     ctx:txt(x0, y0 + 10 * s, OPT.existing and tr('Updating') or tr('Installing'), { size = 22, weight = 600, alpha = a })
     local px, pw, py = x0, W - x0 * 2, y0 + 64 * s
+    if telling then -- the bar and how far it is are one thing
+      A.list({ key = 'progress', role = 'p', at = 3, value = tostring(math.floor(st.shown * 100 + 0.5)), name = st.label, x = px, y = py, w = pw, h = 6 * s })
+      A.hush(true)
+    end
     local th = 6 * s
     ctx:fill(K.rect(px, py, pw, th), T.line, a)
     local fw = pw * st.shown
@@ -183,6 +195,7 @@ local function render()
     ctx:thumb(px + fw, py + th / 2, 8 * s, T.accentBright, a)
     ctx:txt(px, py + 36 * s, st.label, { size = 14, color = T.muted, alpha = a })
     ctx:txt(px + pw, py + 36 * s, tr('{n}%', { n = math.floor(st.shown * 100 + 0.5) }), { size = 15, mono = true, weight = 600, an = 6, color = T.accentBright, alpha = a })
+    if telling then A.hush(false) end
 
   elseif st.screen == 'done' then
     ctx:fill(K.cut(x0, y0, 44 * s, 44 * s, 8 * s), T.accent, a)
@@ -221,6 +234,7 @@ local function render()
   ov.res_x, ov.res_y = W, H
   ov.data = table.concat(ctx.out, '\n')
   ov:update()
+  if telling then A.finish() end
 end
 
 local start_install -- defined below
@@ -271,7 +285,7 @@ local ACT = {
   defaults = function() mp.commandv('script-message-to', 'main', 'setup-default-apps') end,
 }
 
-mp.add_forced_key_binding('MBTN_LEFT', 'setup-left', function(e)
+local function on_left(e)
   if e.event == 'down' then
     if mp.get_time() - st.t0 < 1.2 then st.t0 = mp.get_time() - 10 end -- click skips the intro
     local z = hit()
@@ -284,7 +298,39 @@ mp.add_forced_key_binding('MBTN_LEFT', 'setup-left', function(e)
     if z and z.id == id and ACT[id] then ACT[id]() end
     render()
   end
-end, { complex = true })
+end
+mp.add_forced_key_binding('MBTN_LEFT', 'setup-left', on_left, { complex = true })
+
+-- What a screen reader is told of each place, and what its presses do (access.lua): a click there.
+A.start({
+  render = render,
+  listen = function() end,
+  front = function(all) return 1, #all end,
+  over = function() end,
+  kind = function(z)
+    local n = { key = z.id, role = 'b', press = true }
+    if z.id == 'browse' then n.name, n.more = tr('Install to||folder'), (st.dir:gsub('/', '\\')) end
+    for id, on in pairs({ ['opt-desktop'] = st.desktop, ['opt-assoc'] = st.assoc, ['opt-thumbs'] = st.thumbs }) do
+      if z.id == id then n.role, n.on = 'k', on and true or false end
+    end
+    return n
+  end,
+  act = function(what, node)
+    if what ~= 'press' or not node.press then return end
+    render()
+    for _, z in ipairs(zones) do
+      if z.id == node.key then
+        local x, y = st.mx, st.my
+        st.mx, st.my = z.x + z.w / 2, z.y + z.h / 2
+        on_left({ event = 'down' })
+        on_left({ event = 'up' })
+        st.mx, st.my = x, y
+        render()
+        return
+      end
+    end
+  end,
+})
 
 mp.add_forced_key_binding('ENTER', 'setup-enter', function()
   if st.screen == 'welcome' then start_install()
