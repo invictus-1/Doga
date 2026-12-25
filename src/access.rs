@@ -485,6 +485,8 @@ impl IRawElementProviderSimple_Impl for El_Impl {
             UIA_HasKeyboardFocusPropertyId => (i == t.focus && unsafe { GetForegroundWindow() } == window()).into(),
             UIA_IsOffscreenPropertyId if i > 0 => n.away.into(),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
+            // without it a screen reader takes it for another program's, and says each typed letter twice
+            UIA_ProcessIdPropertyId => (std::process::id() as i32).into(),
             UIA_IsDialogPropertyId => (n.role == Role::Dialog).into(),
             UIA_PositionInSetPropertyId if n.role == Role::Row && n.place.0 > 0 => n.place.0.into(),
             UIA_SizeOfSetPropertyId if n.role == Role::Row && n.place.1 > 0 => n.place.1.into(),
@@ -607,6 +609,12 @@ mod tests {
         assert_eq!((second.chosen, second.away, second.on, second.open), (Some(false), true, None, None));
         assert_eq!((number(volume), end(volume), words(volume)), (40.0, 150.0, "40 %".to_string()));
         assert!(first.r.has(99, 29) && !first.r.has(100, 29) && !second.r.has(0, 0));
+    }
+
+    #[test]
+    fn it_says_whose_window_it_is() {
+        let e: IRawElementProviderSimple = El(1).into();
+        assert_eq!(i32::try_from(&unsafe { e.GetPropertyValue(UIA_ProcessIdPropertyId) }.unwrap()).unwrap(), std::process::id() as i32);
     }
 
     #[test]
