@@ -6,8 +6,14 @@ description = "Dōga — a video player that plays the file exactly as it was ma
 publish = false
 license = "GPL-3.0-only"
 
-# No dependencies on purpose: the host only loads libmpv, scans folders and opens a file dialog.
-[dependencies]
+# As few as possible on purpose: the host only loads libmpv, scans folders and opens a file dialog.
+# These two are Microsoft's names for Windows' interfaces, for screen readers (src/access.rs).
+[dependencies.windows]
+version = "=0.62.2"
+features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_Variant", "Win32_System_Ole", "Win32_UI_Accessibility"]
+
+[dependencies.windows-core]
+version = "=0.62.2"
 
 [profile.release]
 opt-level = 3

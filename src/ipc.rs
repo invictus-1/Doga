@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering::SeqCst};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Instant;
 
+use crate::access;
 use crate::mpv::Mpv;
 use crate::win::wide;
 
@@ -399,6 +400,15 @@ unsafe extern "system" fn player_proc(h: Hwnd, m: u32, w: usize, l: isize) -> is
         asked();
     }
     match m {
+        // a screen reader, or whatever else asks what is in the window
+        access::WM_GETOBJECT => match access::ask(h, w, l) {
+            Some(answer) => answer,
+            None => CallWindowProcW(prev, h, m, w, l),
+        },
+        access::WM_NCDESTROY => {
+            access::close(h);
+            CallWindowProcW(prev, h, m, w, l)
+        }
         WM_CLOSE => {
             asked();
             CLOSING.store(true, SeqCst);
@@ -501,6 +511,7 @@ unsafe fn wait_saved() {
 /// Route file drops on the player window to us (call once its window exists), and what Windows says as it
 /// shuts down.
 pub fn take_drops(hwnd: isize, engine: Arc<Mpv>) {
+    access::of(engine.clone(), "doga");
     let _ = ENGINE.set(engine);
     if PREV_PROC.get().is_some() || hwnd == 0 {
         return;

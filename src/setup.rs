@@ -175,6 +175,8 @@ pub fn run_installer(pl: Payload) {
     }
     std::thread::sleep(std::time::Duration::from_millis(60));
     drop(splash);
+    crate::access::of(mpv.clone(), "installer");
+    crate::access::watch(mpv.get_prop("window-id").and_then(|s| s.parse().ok()).unwrap_or(0));
     let mut dev = crate::DevScript::from_env();
     sys::com_init();
     let mut installing: Option<std::thread::JoinHandle<()>> = None;
@@ -214,6 +216,7 @@ pub fn run_installer(pl: Payload) {
                     let _ = quietly(|| std::process::Command::new(exe).spawn());
                     let _ = mpv.command(&["quit"]);
                 }
+                Some("doga-access" | "doga-access-at") => crate::access::told(&args),
                 Some("setup-title-bar") => title_bar::set(args.get(1).map_or("", String::as_str)),
                 Some("setup-default-apps") => {
                     sys::shell_open("ms-settings:defaultapps");
@@ -228,6 +231,7 @@ pub fn run_installer(pl: Payload) {
     if let Some(h) = installing.take() {
         let _ = h.join();
     }
+    crate::access::stop();
     drop(mpv);
     sys::unload(&dll);
     for _ in 0..10 {
