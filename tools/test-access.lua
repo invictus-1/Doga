@@ -293,8 +293,11 @@ for _, name in ipairs({ 'General', 'Playback', 'Subtitles', 'Audio', 'Mouse', 'H
     if x.role ~= 'x' and x.name == '' then error(name .. ': a ' .. x.role .. ' without a name') end
     if x.role == 'c' then assert(part[x.depth - 1].role == 'g' and x.flags:find('[Cc]'), name .. ': ' .. x.name .. ' is in no part, or has no state') end
   end
+  -- a reader says every text of a dialog when it opens: the small print is told with what it belongs to
+  for _, x in ipairs(list) do if x.role == 'x' then error(name .. ': a loose text: ' .. x.name) end end
   tour(60)
 end
+assert(st.settings.section == 'About')
 while on() ~= 't General' do key('LEFT') end
 key('ENTER')
 while on() ~= 'c Off' or state('Always on top', 'Off').n ~= look().top do key('TAB') end
@@ -302,6 +305,23 @@ key('LEFT'); assert(on() == 'c On' and cfg.ontop == false); key('SPACE')
 assert(cfg.ontop == true and state('Always on top', 'On').flags == 'pC')
 key('RIGHT'); key('ENTER'); assert(cfg.ontop == false)
 -- a new hotkey takes every key
+assert(need(select(2, look()), 'g Resume where you stopped').help == 'Reopening a file continues from the same moment, with the same tracks')
+-- the problems: what the page says is told at its switch, and what is on the list is a list
+do
+  for _ = 1, 60 do if on() == 't Problems' then break end key(on():find('^t ') and 'RIGHT' or 'TAB') end
+  assert(on() == 't Problems', on()); key('ENTER')
+  local list = { { when = '2026-12-13 14:05', version = '1', place = 'Made up', what = 'fault', fix = 'Do this', code = 'made-up-1' } }
+  messages['doga-problems'](utils.format_json({ ok = true, kept = true, on = true, list = list, report = 'Made up report\n' }))
+  local all, by = look()
+  for _, x in ipairs(all) do assert(x.role ~= 'x', 'a loose text: ' .. x.name) end
+  local help = need(by, 'g Keep a list of problems').help
+  assert(help:find('^When something goes wrong') and help:find('Turning it off also deletes the list$'), help)
+  assert(state('Keep a list of problems', 'On').flags == 'pC')
+  need(by, 'l 1 problem'); assert(need(by, 'r Made up: fault').depth == 3)
+  need(by, 'r Do this'); need(by, 'r Made up report')
+  st.problems = nil
+  key('LEFT')
+end
 while on() ~= 't Hotkeys' do key(on():find('^t ') and 'RIGHT' or 'TAB') end
 key('ENTER'); key('TAB'); key('TAB'); assert(on() == 'b Play / pause, Space', on())
 key('ENTER'); assert(st.capture == 'pause' and not bindings['reader-TAB'] and not bindings['reader-ENTER'], 'a key is caught by the reader')
@@ -379,6 +399,19 @@ for _ = 1, 20 do clock = clock + 0.25; st.reader.tick(true) end
 assert(st.reader.thing(), 'too soon')
 for _ = 1, 20 do clock = clock + 0.25; st.reader.tick(true) end
 assert(on() == 'window' and not ring() and not controls_visible(clock) and not bindings['reader-ENTER'], 'it stays')
+-- nobody did it, so it isn't told: the head says which thing was left, and Tab onto the same one is told as another
+do
+  key('TAB')
+  local _, was = on()
+  for _ = 1, 40 do clock = clock + 0.25; st.reader.tick(true) end
+  assert(look().top == '-' .. was.n, 'the way back is told: ' .. look().top)
+  key('TAB')
+  local _, now = on()
+  assert(now.name == was.name and now.n ~= was.n, 'the same thing again, which a reader drops')
+  bindings['reader-ESC'](); assert(look().top == '0', 'Esc is told')
+  key('TAB'); for _ = 1, 40 do clock = clock + 0.25; st.reader.tick(true) end
+  bindings.settings(); assert(on() == 'd Settings'); bindings.settings(); assert(look().top == '0', 'back from the settings is told')
+end
 key('TAB'); for _ = 1, 80 do clock = clock + 0.25; st.reader.tick(false) end
 assert(on() == 'b Menu', 'gone while the video is paused')
 bindings['reader-ESC'](); assert(not ring(), 'Esc leaves the ring')

@@ -104,6 +104,9 @@ struct Node {
 struct Tree {
     nodes: Vec<Node>,
     focus: usize,
+    /// The thing the keyboard left without anyone's doing (0: none). A screen reader isn't told, so for it
+    /// the keyboard is still there.
+    left: u64,
     /// Said aloud when its number changes.
     news: (u64, String),
     by: HashMap<u64, usize>,
@@ -121,11 +124,11 @@ impl Tree {
     fn read(text: &str) -> Option<Tree> {
         let mut lines = text.split('\n');
         let mut head = lines.next()?.splitn(3, '\t');
-        let (news, top) = (head.next()?.parse().ok()?, head.next()?.parse::<u64>().ok()?);
+        let (news, top) = (head.next()?.parse().ok()?, head.next()?.parse::<i64>().ok()?);
         let news = (news, head.next().unwrap_or("").to_string());
         let window = Node { id: 1, role: Role::Window, name: String::new(), help: String::new(), value: None, r: R::default(), on: None, chosen: None,
             open: None, dead: false, press: false, away: false, place: (0, 0), picks: false, up: 0, kids: vec![] };
-        let mut t = Tree { nodes: vec![window], focus: 0, news, by: HashMap::from([(1, 0)]) };
+        let mut t = Tree { nodes: vec![window], focus: 0, left: top.min(0).unsigned_abs(), news, by: HashMap::from([(1, 0)]) };
         let mut inside = vec![0]; // the last one of each depth
         for line in lines.filter(|l| !l.is_empty()) {
             let f: Vec<&str> = line.split('\t').collect();
@@ -150,7 +153,7 @@ impl Tree {
             t.by.insert(id, i);
             t.nodes.push(node);
         }
-        t.focus = t.by.get(&top).copied().unwrap_or(0);
+        t.focus = u64::try_from(top).ok().and_then(|id| t.by.get(&id).copied()).unwrap_or(0);
         Some(t)
     }
 }
@@ -371,15 +374,16 @@ fn different<'a>(old: &'a Tree, new: &'a Tree) -> Vec<(&'a Node, &'a Node)> {
 }
 
 /// Of those, what a message has not said already: "Paused" is enough, without the new name of the button
-/// the keyboard is on.
+/// the keyboard is on. And nothing of a thing it left quietly: a reader would say that into the film.
 fn unsaid<'a>(old: &'a Tree, new: &'a Tree, news: bool) -> Vec<(&'a Node, &'a Node)> {
-    different(old, new).into_iter().filter(|(_, b)| !(news && new.focus != 0 && b.id == new.nodes[new.focus].id)).collect()
+    different(old, new).into_iter().filter(|(_, b)| b.id != new.left && !(news && new.focus != 0 && b.id == new.nodes[new.focus].id)).collect()
 }
 
-/// Where the keyboard is now, if it was elsewhere when this was last asked.
+/// Where the keyboard is now, if it was elsewhere when this was last asked. A quiet way back to the window
+/// is only noted, so that whatever comes after it is told.
 fn moved(t: &Tree, last: &AtomicU64) -> Option<u64> {
     let now = t.nodes[t.focus].id;
-    (last.swap(now, SeqCst) != now).then_some(now)
+    (last.swap(now, SeqCst) != now && t.left == 0).then_some(now)
 }
 
 /// A new description: keeps it, and tells what is different from the last to those who listen.
@@ -641,6 +645,27 @@ mod tests {
         let t = at("0");
         let takes: Vec<u64> = t.nodes.iter().filter(|n| n.takes_keys()).map(|n| n.id).collect();
         assert_eq!(takes, [3, 4, 5]); // rows and the slider, not the list
+    }
+
+    #[test]
+    fn a_quiet_way_back_to_the_window_is_not_told() {
+        let (at, last) = (|id: &str| Tree::read(&PAGE.replacen("3\t5\t", &format!("3\t{id}\t"), 1)).unwrap(), AtomicU64::new(1));
+        assert_eq!([moved(&at("5"), &last), moved(&at("-5"), &last), moved(&at("-5"), &last)], [Some(5), None, None]);
+        assert_eq!((at("-5").focus, at("-5").left, at("5").left), (0, 5, 0)); // it is on the window all the same
+        assert_eq!(moved(&at("5"), &last), Some(5)); // the next Tab is told, on the same thing too
+        // what the video's keys change on the thing that was left isn't told of that thing
+        let (old, new) = (at("-5"), Tree::read(&PAGE.replacen("3\t5\t", "3\t-5\t", 1).replace("=40", "=45").replace("pac", "paC")).unwrap());
+        assert_eq!(unsaid(&old, &new, false).iter().map(|(_, b)| b.id).collect::<Vec<_>>(), [4]);
+    }
+
+    #[test]
+    fn the_small_print_of_a_part_is_its_description() {
+        let t = Tree::read("0\t0\t\n2\t1\tg\t\t0\t0\t0\t0\t0\t0\t\tResume\tMade up\n").unwrap();
+        *lock(&TREE) = Some(Arc::new(t));
+        let e: IRawElementProviderSimple = El(2).into();
+        let of = |p| unsafe { e.GetPropertyValue(p).unwrap().Anonymous.Anonymous.Anonymous.bstrVal.to_string() };
+        assert_eq!((of(UIA_NamePropertyId), of(UIA_HelpTextPropertyId)), ("Resume".to_string(), "Made up".to_string()));
+        *lock(&TREE) = None;
     }
 
     #[test]

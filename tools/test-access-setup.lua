@@ -54,3 +54,9 @@ assert(news == 'Installing' and now['Preparing'].role == 'p' and now['Preparing'
 messages['setup-done']('error', 'Made up reason')
 now, news = look()
 assert(news:find('couldn’t finish. Made up reason', 1, true) and now['Try again'], news)
+-- the last page: the one more step is a part with its reason as its description, and its button in it
+st.screen, st.screen_t0, st.assoc = 'done', clock - 5, true
+now = look()
+local part = now['One more step to open videos with Dōga']
+assert(part and part.role == 'g' and part.help == 'Windows asks you to pick the default player yourself.', 'the step')
+assert(now['Open Default apps'] and not now['Windows asks you to pick the default player yourself.'], 'told as a loose text')

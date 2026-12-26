@@ -71,8 +71,9 @@ function A.zone(z)
   if not items or hushed then return end
   items[#items + 1] = { z = z, x = z.x, y = z.y, w = z.w, h = z.h, away = layer_away }
 end
--- a named part of the page, up to A.close()
-function A.open(name, help) if items then items[#items + 1] = { open = true, name = name, help = help } end end
+-- A named part of the page, up to A.close(). Its small print is told with the part, not as a text in it: on
+-- opening a dialog a reader says every text that stands in it. With `texts` it is a list of what is written there.
+function A.open(name, help, texts) if items then items[#items + 1] = { open = true, name = name, help = help, texts = texts } end end
 function A.close() if items then items[#items + 1] = { close = true } end end
 -- a list with all its rows, in sight or not
 function A.list(node) if items and not hushed then items[#items + 1] = { list = node } end end
@@ -144,6 +145,10 @@ local function again() last_t = -1; page.render() end
 
 function K.put(n)
   if not page.layer or not top() or not stands(n) then return end
+  -- What was left quietly is still the last thing a reader knows of, and it drops the same one told again:
+  -- so that one comes back as another.
+  if K.left == n.k then numbers[n.k] = nil end
+  K.left = nil
   K.used, top().key, K.node, K.t = true, n.k, n, mp.get_time()
   if page.reveal then page.reveal(n) end
   again()
@@ -237,9 +242,11 @@ local function keys()
   end
 end
 
--- The keyboard is on no thing any more, but on the window: Esc, or a click with the mouse.
-function A.leave()
+-- The keyboard is on no thing any more, but on the window: Esc, or a click with the mouse. Quietly: nobody
+-- did it, so the reader isn't told, or it would say the window's title into the film.
+function A.leave(quietly)
   if not K.used then return end
+  K.left = quietly and K.node and K.node.k or nil
   K.used, K.into = false, nil
   for _, l in ipairs(K.layers) do l.key = nil end
   K.node = nil
@@ -253,7 +260,7 @@ function A.tick(playing)
   local n, layer = A.thing()
   if not n then return end
   if not playing or layer ~= 'video' then K.t = mp.get_time()
-  elseif mp.get_time() - K.t > STAY then A.leave() end
+  elseif mp.get_time() - K.t > STAY then A.leave(true) end
 end
 -- The ring round it, last of a drawing. corner(zone): how much is cut off its corners, nil for one that is
 -- only an area; that one gets the ring inside, a drawn one a little way off. To be seen on anything, it
@@ -294,6 +301,7 @@ function K.settle(over)
   K.back = nil
   local at = on_thing()
   if not at then top().key = nil end
+  if at or over then K.left = nil end -- (it is told where the keyboard is now)
   if at and not K.node then K.t = mp.get_time() end -- (back from what lay over it)
   K.node = at
   keys()
@@ -360,8 +368,7 @@ function A.finish()
   for i = from, to do
     local it = all[i]
     if it.open then
-      open = { key = 'g ' .. clean(it.name), role = 'g', name = it.name, kids = {} }
-      if (it.help or '') ~= '' then open.kids[1] = { key = 'h ' .. clean(it.name), role = 'x', name = it.help } end
+      open = { key = 'g ' .. clean(it.name), role = it.texts and 'l' or 'g', name = it.name, help = it.help, texts = it.texts, kids = {} }
     elseif it.close then
       if open then add(open, deep, over) end
       open = nil
@@ -375,10 +382,10 @@ function A.finish()
       n.x, n.y, n.w, n.h, n.away = it.z.x, it.z.y, it.z.w, it.z.h, it.away == true or it.z.w <= 0
       n.mid = it.y + it.h / 2 -- where it would be, cut off or not
       if open then open.kids[#open.kids + 1] = n else add(n, deep, over) end
-    elseif it.text and not open and not (it.clip and not over) and not (over and it.text == over.name) then
+    elseif it.text and (not open or open.texts) and not (it.clip and not over) and not (over and it.text == over.name) then
       -- (a named part has its texts already, and a list too: what is left of it is cut off)
       anon = anon + 1
-      local n = { key = 'x' .. anon, role = 'x', name = it.text, x = it.x, y = it.y - it.px / 2, w = 40 * it.px / 14, h = it.px,
+      local n = { key = 'x' .. anon, role = open and 'r' or 'x', name = it.text, x = it.x, y = it.y - it.px / 2, w = 40 * it.px / 14, h = it.px,
         away = it.away == true }
       local y = it.y
       for j = i + 1, to do -- a sentence over several lines is one text
@@ -386,13 +393,14 @@ function A.finish()
         if not t.text or t.x ~= it.x or t.px ~= it.px or t.y <= y or t.y - y >= 1.6 * it.px then break end
         n.name, n.h, y, t.text = n.name .. ' ' .. t.text, n.h + t.y - y, t.y, nil
       end
-      add(n, deep, over)
+      if open then open.kids[#open.kids + 1] = n else add(n, deep, over) end
     end
   end
   local text = table.concat(lines, '\n')
   if page.told then page.told() end
   local at = K.settle(over)
-  local head = table.concat({ news_n, at and at.n or 0, news }, '\t')
+  -- (below zero: on the window, and that thing was left quietly)
+  local head = table.concat({ news_n, at and at.n or K.left and -number(K.left) or 0, news }, '\t')
   local whole = head .. '\n' .. text
   if whole ~= sent then
     sent = whole

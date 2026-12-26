@@ -2478,17 +2478,24 @@ function st.problem_rows()
     end }
   end
   gap(12)
-  say(OPT.android and tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this phone for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.')
-    or tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this PC for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.'), 13, 'muted')
+  local about = OPT.android and tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this phone for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.')
+    or tr('When something goes wrong, Dōga writes down what, in which part of Dōga, and when, so it’s easier to fix. It never writes down the name of a video, a folder or a subtitle file, or anything you type. The list stays on this PC for 30 days and is never sent anywhere. Except for crashes, the same problem is written down only once in a few days.')
+  say(about, 13, 'muted')
+  local first = rows[2] -- for a screen reader what it says belongs to the switch, or to the page where there is none
+  first.name, first.help, first.goes_on = tr('Problems'), about, true
+  rows[#rows].ends = true
   gap(8)
   if not d then return rows end
   if not d.kept then
     say(tr('This Dōga keeps no list: it runs as administrator, or another Dōga is open.'), 14, 'ink')
     return rows
   end
-  rows[#rows + 1] = row(tr('Keep a list of problems'), tr('Turning it off also deletes the list'), function(rx, y, clip)
+  local keep = row(tr('Keep a list of problems'), tr('Turning it off also deletes the list'), function(rx, y, clip)
     seg(clip, 'problems', rx, y, st.onoff(), d.on)
   end)
+  rows[#rows - 1].ends = nil
+  first.name, first.help, keep.name, keep.ends = keep.name, about .. ' ' .. keep.help, nil, true
+  rows[#rows + 1] = keep
   if d.failed then gap(10); say(tr(d.failed), 13, 'danger') end
   local n = #d.list
   if n == 0 then
@@ -2518,6 +2525,7 @@ function st.problem_rows()
       if l == '' then gap(10) else say(l, 11, 'ink', { mono = true }) end
     end
     gap(12)
+    rows[1].name, rows[1].texts, rows[1].goes_on, rows[#rows].ends = trn('{n} problems', n), true, true, true
     d.rows, d.rows_w, d.rows_s = rows, w, s
     rows = head
   end
@@ -2647,11 +2655,15 @@ local function section_rows(name)
   elseif name == 'Mouse' then
     local what = { { tr('Nothing||a click does'), 'none' }, { tr('Play / pause'), 'pause' }, { tr('Fullscreen'), 'full' } }
     local function choice(key, opts) return function(rx, y, clip) seg(clip, key, rx, y, opts, cfg[key]) end end
-    rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
+    rows[#rows + 1] = { h = 40, goes_on = true, draw = function(x, y, w, clip)
       txt(x, y + 26 * s, K.upper(tr('On the picture')), { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
     end }
     rows[#rows + 1] = row(tr('One click'), cfg.click_one ~= 'none' and cfg.click_two ~= 'none' and tr('Waits a moment, in case it becomes a double-click') or tr('A single click'),
       choice('click_one', what))
+    do -- for a screen reader the heading belongs to the first of them
+      local head, one = rows[#rows - 1], rows[#rows]
+      head.name, head.help, one.name, one.ends = one.name, tr('On the picture') .. ', ' .. one.help, nil, true
+    end
     rows[#rows + 1] = row(tr('Double-click'), tr('Two quick clicks'), choice('click_two', what))
     rows[#rows + 1] = row(tr('Middle click'), tr('Pressing the wheel'), choice('click_mid', { what[1], what[2], what[3], { tr('Mute'), 'mute' } }))
     rows[#rows + 1] = row(tr('Right-click'), tr('Opens the menu'), nil)
@@ -2660,8 +2672,9 @@ local function section_rows(name)
   elseif name == 'Hotkeys' then
     local reset = tr('Reset all||hotkeys')
     local rw = text_w(reset, 13 * s) + 32 * s
-    local lines = wrap(tr('Click a key, then press the new one. Esc cancels.'), st.set_w - rw - 24 * s, 12 * s, 4)
-    rows[#rows + 1] = { h = math.max(52, 34 + 18 * #lines), draw = function(x, y, w, clip)
+    local how = tr('Click a key, then press the new one. Esc cancels.')
+    local lines = wrap(how, st.set_w - rw - 24 * s, 12 * s, 4)
+    rows[#rows + 1] = { h = math.max(52, 34 + 18 * #lines), name = tr('Hotkeys'), help = how, goes_on = true, draw = function(x, y, w, clip)
       for i, l in ipairs(lines) do txt(x, y + 18 * i * s, l, { size = 12, color = T.muted, extra = clip }) end
       sbutton(clip, 'set-keys-reset', x + w, y + 2 * s, reset)
     end }
@@ -2690,10 +2703,12 @@ local function section_rows(name)
         if changed then txt(kx - 12 * s, y + 22 * s, changed, { size = 11, an = 6, color = T.accent, extra = clip }) end
       end }
     end
+    rows[#rows].ends = true
   elseif name == 'About' then
-    local says = wrap(tr('Plays the file exactly as it was made.'), st.set_w, 14 * s, 3)
+    local claim = tr('Plays the file exactly as it was made.')
+    local says = wrap(claim, st.set_w, 14 * s, 3)
     local ah = 132 + 18 * (#says - 1)
-    rows[#rows + 1] = { h = ah, draw = function(x, y, w, clip)
+    rows[#rows + 1] = { h = ah, name = 'Dōga v' .. OPT.version, help = claim, draw = function(x, y, w, clip)
       txt(x, y + 76 * s, 'Dōga', { size = 48, weight = 600, brand = true, an = 1, extra = clip })
       txt(x + text_w('Dōga', 48 * s, false, true) + 16 * s, y + 70 * s, 'v' .. OPT.version, { size = 14, mono = true, an = 1, color = T.accentBright, extra = clip })
       for i, l in ipairs(says) do txt(x, y + (84 + 18 * i) * s, l, { size = 14, color = T.muted, extra = clip }) end
@@ -2793,7 +2808,7 @@ local function draw_settings()
   local y = y0 - S.scroll
   for _, rw in ipairs(rows) do
     local rh = rw.h * s
-    if st.telling and rw.name then st.ax.open(rw.name, rw.help) end
+    if st.telling and rw.name then st.ax.open(rw.name, rw.help, rw.texts) end
     if y + rh > y0 and y < y0 + h0 then
       local nz = #zones
       rw.draw(x0, y, w0, clip)

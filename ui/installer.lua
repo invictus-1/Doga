@@ -213,11 +213,13 @@ local function render()
       local head = K.lines(tr('One more step to open videos with Dōga'), tw, 14 * s, 2)
       local why = K.lines(tr('Windows asks you to pick the default player yourself.'), tw, 12 * s, 3)
       local ch = (28 + 20 * #head + 16 * #why) * s
+      if telling then A.open(tr('One more step to open videos with Dōga'), tr('Windows asks you to pick the default player yourself.')) end
       ctx:fill(K.cut(x0, ly, cw, ch, 6 * s), T.surface1, a)
       ctx:icon('info', x0 + 16 * s, ly + ch / 2 - 12 * s, 24 * s, T.signal, a)
       for i, l in ipairs(head) do ctx:txt(x0 + 52 * s, ly + (3 + 20 * i) * s, l, { size = 14, weight = 600, alpha = a }) end
       for i, l in ipairs(why) do ctx:txt(x0 + 52 * s, ly + (8 + 20 * #head + 16 * i) * s, l, { size = 12, color = T.muted, alpha = a }) end
       button(ctx, 'defaults', x0 + cw - ow - 12 * s, ly + ch / 2 - 20 * s, ow, 40 * s, label, false, a)
+      if telling then A.close() end
     end
     if OPT.dry then
       ctx:txt(x0, by + bh / 2, 'Dry run: files were copied; shortcuts and registry were skipped.', { size = 12, color = T.signal, alpha = a })
