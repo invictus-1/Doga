@@ -257,6 +257,9 @@ tell('pause', false); assert(look().said == 'Playing')
 tell('pause', true); assert(look().said == 'Paused')
 n = look().news
 tell('pause', true); assert(look().news == n, 'said without a change')
+-- fullscreen says so
+tell('fullscreen', true); assert(look().said == 'Fullscreen')
+tell('fullscreen', false); assert(look().said == 'Window')
 -- jumps: once for several, when the last is over, and the place it came to
 do
   local later, real, prop = {}, mp.add_timeout, mp.get_property_number

@@ -4995,7 +4995,10 @@ do
   end)
 end
 obs('mute', 'bool', function(v) st.mute = v end)
-obs('fullscreen', 'bool', function(v) st.fs = v end)
+obs('fullscreen', 'bool', function(v)
+  if st.say and v ~= nil and v ~= st.fs then st.say(v and tr('Fullscreen') or tr('Window||of Dōga')) end
+  st.fs = v
+end)
 -- Save the latest rectangle on ordinary shutdown as well as after a settled move.
 do
   local timer
