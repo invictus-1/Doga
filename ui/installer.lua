@@ -230,6 +230,9 @@ local function render()
     buttons('retry', tr('Try again'), 'close', tr('Close'))
   end
 
+  -- the ring round what the keyboard is on
+  A.ring(zones, function(z) return (z.id == 'install' or z.id == 'launch' or z.id == 'retry') and 8 or not z.id:find('^opt%-') and 6 or nil end, s, T, K.cut,
+    function(shape, color, w, alpha) ctx:stroke(shape, color, w, alpha) end)
   ctx:intro_scan(t, W, H)
   ov.res_x, ov.res_y = W, H
   ov.data = table.concat(ctx.out, '\n')
@@ -287,6 +290,7 @@ local ACT = {
 
 local function on_left(e)
   if e.event == 'down' then
+    if not e.keys then A.leave() end
     if mp.get_time() - st.t0 < 1.2 then st.t0 = mp.get_time() - 10 end -- click skips the intro
     local z = hit()
     st.press = z and z.id
@@ -307,6 +311,7 @@ A.start({
   listen = function() end,
   front = function(all) return 1, #all end,
   over = function() end,
+  key = function(z) return z.id end,
   layer = function() return st.screen end, -- Tab goes through its places, Enter and Space press them
   kind = function(z)
     local n = { key = z.id, role = 'b', press = true }
@@ -323,7 +328,7 @@ A.start({
       if z.id == node.key then
         local x, y = st.mx, st.my
         st.mx, st.my = z.x + z.w / 2, z.y + z.h / 2
-        on_left({ event = 'down' })
+        on_left({ event = 'down', keys = true })
         on_left({ event = 'up' })
         st.mx, st.my = x, y
         render()

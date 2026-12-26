@@ -3,6 +3,8 @@
 -- and that its presses are clicks.
 local clock, told, asked = 100, nil, {}
 mp.get_time = function() return clock end
+local gone = mp.remove_key_binding
+mp.remove_key_binding = function(n) bindings[n] = nil; return gone(n) end
 mp.commandv = function(...)
   local a = { ... }
   if a[3] == 'doga-access' then told = a[4] else asked[#asked + 1] = table.concat(a, ' ') end
@@ -33,8 +35,11 @@ for _ = 1, 20 do
 end
 assert(told:match('^%d+\t(%d+)') == by['Desktop shortcut'].n, 'Tab does not reach it')
 local was = st.desktop
+assert(ov.data:find('\\bord2.00\\shad0\\1a&HFF&\\3c&H' .. T.accent, 1, true), 'no ring')
 bindings['reader-SPACE'](); assert(st.desktop ~= was)
 clock = clock + 1; bindings['reader-ENTER'](); assert(st.desktop == was and st.screen == 'welcome')
+on_left({ event = 'down' }); on_left({ event = 'up' })
+assert(not bindings['reader-ENTER'], 'a click leaves the keys')
 by = look()
 assert(by['Install to, C:\\made up\\Doga'])
 assert(by['Desktop shortcut'].role == 'k' and by['Desktop shortcut'].flags == 'pO')

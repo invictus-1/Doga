@@ -14,7 +14,7 @@ A video player for Windows and Android that plays the file exactly as it was mad
 - **Host:** a small Rust program (`src/`). Its only dependency is Microsoft's `windows` crate, for screen readers. It loads libmpv, applies the fidelity settings, fills the playlist with the opened file's series, and owns the Open dialog.
 - **Scrub thumbnails:** `src/thumbs.rs`. A second, hidden libmpv instance (no window, no audio, created on first hover) decodes only the nearest keyframe, scales it to preview size and hands the UI a memory pointer. The hovered position goes first, and neighbouring slots fill in while idle. The main video never waits on it.
 - **Chrome:** `ui/doga.lua`, drawn inside mpv's OSD layer so controls never lag or tear against the video.
-- **Screen readers:** `src/access.rs` and `ui/access.lua`. The page says in words what it draws, and a press is a click at that place. Tab goes through the controls, the arrows through a list or a choice, and Enter presses; Esc gives the keys back to the video. Until a screen reader asks, none of it runs.
+- **Screen readers:** `src/access.rs` and `ui/access.lua`. The page says in words what it draws, and a press is a click at that place. Tab goes through the controls, the arrows through a list or a choice, and Enter presses; a ring shows where it is; Esc, a click or eight quiet seconds give the keys back to the video. Until a screen reader asks, none of it runs.
 - **Look:** four dark themes and the drawing kit live in `ui/kit.lua`; the app icon is `assets/icon.svg`.
 
 ## Screenshots

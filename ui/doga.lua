@@ -726,9 +726,16 @@ local function apply_margin()
   if OPT.android then mp.set_property_bool('sub-use-margins', not st.panel) end
 end
 
+-- the keyboard is on one of the controls (access.lua)
+function st.keys_on_bar()
+  if not st.reader then return false end
+  local n, layer = st.reader.thing()
+  return n and layer == 'video' and not n.key:find('^pl%-') and not n.key:find('^cw%-') or false
+end
 local function controls_visible(now)
   if st.idle then return false end
   if st.drag or st.menu or st.cm or st.paused or st.info then return true end
+  if st.keys_on_bar() then return true end
   if OPT.android then return now < (st.touch_until or 0) end -- touch: a tap shows them for a while
   if not st.inside then return false end
   if now - st.last_move < 1.5 then return true end
@@ -2878,6 +2885,28 @@ local function lift_subs(vis, now)
   end
 end
 
+-- The ring round what the keyboard is on (access.lua). The menu of the right mouse button is on no
+-- control: its name comes up for as long as the keyboard is on it.
+do
+  local CORNER = { play = 8, ['chip-audio'] = 4, ['chip-sub'] = 4, ['set-theme'] = 6, ['set-seg'] = 4, skip = 4, update = 4 }
+  local function corner(z) return CORNER[z.id] or z.id:find('^set%-') and not ({ ['set-nav'] = 1, ['set-close'] = 1, ['set-key'] = 1, ['set-device'] = 1 })[z.id] and 4 or nil end
+  function st.draw_ring(vw)
+    local n, s = st.reader.thing(), st.s
+    if not n then return end
+    local all = zones
+    if n.key == 'more' then
+      if st.cm or st.settings or st.menu then return end
+      local name = tr('Menu')
+      local w, h = text_w(name, 14 * s) + 32 * s, 32 * s
+      local x, y = r(vw - 20 * s - w), TOP_H * s + 20 * s
+      fill(cut(x, y, w, h, 4 * s), T.surface1)
+      txt(x + w / 2, y + h / 2, name, { size = 14, weight = 500, an = 5 })
+      all = { { id = 'set-more', key = 'more', x = x, y = y, w = w, h = h } }
+    end
+    st.reader.ring(all, corner, s, T, cut, stroke)
+  end
+end
+
 local bench = { renders = 0, pushes = 0, t0 = 0 }
 render = function()
   if st.w <= 0 or st.h <= 0 then return end
@@ -2917,6 +2946,7 @@ render = function()
   if st.cm then draw_context_menu() end
   if st.settings then draw_settings() end
   if st.telling then st.ax.finish(); st.telling = nil end
+  if st.reader then st.draw_ring(vw) end
   if intro.frame_t0 and not st.idle then
     local t = now - intro.frame_t0
     if t < 0.7 then kctx():intro_frame(t, st.w, st.h) else intro.frame_t0 = nil end
@@ -2952,6 +2982,7 @@ end
 mp.add_periodic_timer(0.25, function()
   local now = mp.get_time()
   local vis = controls_visible(now)
+  if st.reader then st.reader.tick(not st.paused and not st.idle) end
   if st.resumed and now > st.resumed.until_t then st.resumed = nil; render() end
   if st.ended_until and now > st.ended_until then st.ended_until = nil; render() end
   if vis ~= was_visible or (st.osd and now > st.osd_until and now < st.osd_until + 0.3) then render() end
@@ -5408,6 +5439,7 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
   function page.layer()
     return st.settings and 'settings' or st.cm and 'menu' or st.menu and 'tracks' or st.L.on and 'library' or (st.idle or st.demo_idle) and 'idle' or 'video'
   end
+  function page.key(z) return z.key or key_of_zone(z) end
   function page.busy() return st.capture ~= nil end
   function page.taken(k)
     for _, own in pairs(cfg.keys) do if own == k then return true end end
@@ -5437,9 +5469,9 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
     if st.cm then
       local head, more = st.cm.items[1] and st.cm.items[1].header, nil
       for _, it in ipairs(st.cm.items) do if head and it.disabled and not it.fn then more = it.label end end -- what a question adds
-      return { key = 'menu ' .. (head or ''), role = 'm', name = head or tr('Menu'), more = more, kids = { b(tr('Close'), { key = 'close', late = true, act = key('escape') }) } }
+      return { key = 'menu ' .. (head or ''), role = 'm', name = head or tr('Menu'), more = more, kids = { b(tr('Close'), { key = 'close', nowhere = true, act = key('escape') }) } }
     end
-    if st.menu then return { key = 'tracks', role = 'm', name = tr('Audio') .. ', ' .. tr('Subtitles'), kids = { b(tr('Close'), { key = 'close', late = true, act = key('escape') }) } } end
+    if st.menu then return { key = 'tracks', role = 'm', name = tr('Audio') .. ', ' .. tr('Subtitles'), kids = { b(tr('Close'), { key = 'close', nowhere = true, act = key('escape') }) } } end
   end
   -- What nothing on the page shows: the menu of the right mouse button, and the volume where a narrow
   -- window has no room for it (the wheel sets it there).
@@ -5447,7 +5479,7 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
     if st.settings or st.cm or st.menu or st.L.on then return {} end
     local more, vol = { b(tr('Menu'), { key = 'more', act = key('context-menu') }) }, st.idle
     for _, it in ipairs(all) do vol = vol or it.z and it.z.id == 'vol' end
-    if not vol then more[2] = KIND.vol(); more[2].key = 'vol' end
+    if not vol then more[2] = KIND.vol(); more[2].key, more[2].nowhere = 'vol', true end
     return more
   end
 

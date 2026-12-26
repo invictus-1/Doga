@@ -12,7 +12,7 @@ local A = { on = false, asked = false, whole = {} }
 local EVERY = 0.2 -- seconds between two descriptions, at least
 -- A thing: { key, role, name, more (said with the name), help, press, on, chosen, open, dead, away, value, at, of, kids }
 local page -- { render, listen(on), kind(zone), front(all) -> from, to, over() -> the topmost layer, act(what, node, value),
-           -- layer() -> what is on top, busy() -> no keys now, reveal(node) }
+           -- layer() -> what is on top, busy() -> no keys now, reveal(node), key(zone) -> its thing's key }
 local items, layer_away, hushed
 local last_t, timer = -1, nil
 local numbers, count = {}, 1 -- each thing keeps its number as long as Dōga is open
@@ -101,10 +101,13 @@ end
 -- they stop at is told as the one the keyboard is on. Things of one kind side by side (rows, choices, tabs)
 -- are one stop, and the arrows go on inside. Enter presses the thing, and over the picture Space does too.
 -- On the picture itself Enter, Space and the arrows stay what they are until Tab was pressed: then Enter
--- is for the thing, up to Esc or a click with the mouse. Nothing of it is drawn.
+-- is for the thing, up to Esc, a click with the mouse, or STAY seconds without such a key while a video
+-- plays. A ring is drawn round the thing for whoever still sees a little.
 ---------------------------------------------------------------------------
 -- K.layers: what lies over what, each with the key of the thing the keyboard is on: { name, key }
-local function stands(n) return n.press and not n.dead or n.role == 's' end
+local STAY = 8
+-- (nowhere: it has no place to be seen at, and a key does the same)
+local function stands(n) return not n.nowhere and (n.press and not n.dead or n.role == 's') end
 local function in_menu(n) return n.up and n.up.role == 'm' end
 -- the things n is one stop with
 local function set_of(n)
@@ -141,7 +144,7 @@ local function again() last_t = -1; page.render() end
 
 function K.put(n)
   if not page.layer or not top() or not stands(n) then return end
-  K.used, top().key = true, n.k
+  K.used, top().key, K.node, K.t = true, n.k, n, mp.get_time()
   if page.reveal then page.reveal(n) end
   again()
 end
@@ -191,6 +194,7 @@ end
 local function press()
   again()
   local at = on_thing()
+  K.t = mp.get_time()
   if at and at.press and not at.dead then page.act('press', at); again() end
 end
 
@@ -221,7 +225,11 @@ local function keys()
     local name = 'reader-' .. k[1]
     if want[k[1]] and not bound[name] then
       bound[name] = true
-      mp.add_forced_key_binding(k[1], name, function() K.when_awake(function() k[2](k[3]) end) end, { repeatable = k[3] ~= nil })
+      mp.add_forced_key_binding(k[1], name, function(e)
+        -- a key that is held goes on slowly enough to be read, and never piles up drawings and messages
+        if e and (e.event == 'up' or e.event == 'repeat' and (not k[3] or mp.get_time() - (K.t or 0) < 0.15)) then return end
+        K.when_awake(function() k[2](k[3]) end)
+      end, { complex = true, repeatable = true })
     elseif bound[name] and not want[k[1]] then
       bound[name] = nil
       mp.remove_key_binding(name)
@@ -234,8 +242,39 @@ function A.leave()
   if not K.used then return end
   K.used, K.into = false, nil
   for _, l in ipairs(K.layers) do l.key = nil end
+  K.node = nil
   keys()
-  if A.on then again() end
+  again()
+end
+-- The thing the keyboard is on, and the layer it is in.
+function A.thing() if K.node then return K.node, top() and top().name end end
+-- Now and then: over a video that plays, a keyboard that rests goes back to it.
+function A.tick(playing)
+  local n, layer = A.thing()
+  if not n then return end
+  if not playing or layer ~= 'video' then K.t = mp.get_time()
+  elseif mp.get_time() - K.t > STAY then A.leave() end
+end
+-- The ring round it, last of a drawing. corner(zone): how much is cut off its corners, nil for one that is
+-- only an area; that one gets the ring inside, a drawn one a little way off. To be seen on anything, it
+-- lies on a dark one.
+function A.ring(zones, corner, s, T, cut, stroke)
+  local n = K.node
+  if not n then return end
+  for i = #zones, 1, -1 do
+    local z = zones[i]
+    if z.w > 0 and z.h > 0 and page.key(z) == n.key then
+      local c = corner(z)
+      local g = c and 2 * s or -2 * s
+      -- (a line is drawn on the outside of its shape only, half as wide as asked for)
+      local function line(at, wide, color, alpha)
+        stroke(cut(z.x - at, z.y - at, z.w + 2 * at, z.h + 2 * at, c and c * s + 0.6 * at or 0), color, 2 * wide, alpha)
+      end
+      line(g - 2 * s, 6 * s, T.scrim, 0x20)
+      line(g, 2 * s, T.accent, 0)
+      return
+    end
+  end
 end
 -- A part of the page opened: the next Tab goes into it. Its things' keys begin with `key`.
 function A.into(key) K.into = key end
@@ -255,6 +294,8 @@ function K.settle(over)
   K.back = nil
   local at = on_thing()
   if not at then top().key = nil end
+  if at and not K.node then K.t = mp.get_time() end -- (back from what lay over it)
+  K.node = at
   keys()
   return at or over
 end

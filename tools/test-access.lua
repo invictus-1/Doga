@@ -257,9 +257,6 @@ tell('pause', false); assert(look().said == 'Playing')
 tell('pause', true); assert(look().said == 'Paused')
 n = look().news
 tell('pause', true); assert(look().news == n, 'said without a change')
--- fullscreen says so
-tell('fullscreen', true); assert(look().said == 'Fullscreen')
-tell('fullscreen', false); assert(look().said == 'Window')
 -- jumps: once for several, when the last is over, and the place it came to
 do
   local later, real, prop = {}, mp.add_timeout, mp.get_property_number
@@ -326,6 +323,68 @@ assert(told and not told:find('\n'), 'nobody was asked')
 messages['doga-access']('on')
 assert(on() ~= 'b Menu' and on() ~= 'window', 'the key was lost: ' .. on())
 st.reader.leave(); assert(on() == 'window')
+
+-- the ring: in the theme's accent round what the keyboard is on, and only then
+local function ring() -- where it is: the last thing drawn
+  drawn()
+  local all = {}
+  for l in ov.data:gmatch('[^\n]+') do all[#all + 1] = l end
+  local path = (all[#all] or ''):match('\\bord2%.00\\shad0\\1a&HFF&\\3c&H' .. T.accent .. '&\\3a&H00&.-\\p3}(.-){')
+  if not path then return end
+  local x0, y0, x1, y1 = math.huge, math.huge, 0, 0
+  for x, y in path:gmatch('(%-?%d+) (%-?%d+)') do
+    x, y = x / 4, y / 4
+    x0, y0, x1, y1 = math.min(x0, x), math.min(y0, y), math.max(x1, x), math.max(y1, y)
+  end
+  return { x = x0, y = y0, w = x1 - x0, h = y1 - y0 }
+end
+local function round(id) -- it is round the control `id`
+  local q = ring()
+  for _, z in ipairs(zones) do
+    if z.id == id and math.abs(q.x + q.w / 2 - z.x - z.w / 2) < 2 and math.abs(q.w - z.w) < 8 and math.abs(q.h - z.h) < 8 then return true end
+  end
+end
+st.paused, st.inside, st.last_move = false, false, 0
+assert(not ring() and not controls_visible(clock), 'a ring without the keyboard')
+key('TAB'); assert(ring(), 'no ring at the menu’s name')
+for name, id in pairs({ ['b Pause'] = 'play', ['k Mute'] = 'mute', ['s Volume'] = 'vol', ['s Position'] = 'seek', ['k Playlist'] = 'playlist', ['k Fullscreen'] = 'full' }) do
+  while on() ~= name do key('TAB') end
+  assert(round(id) and controls_visible(clock), 'no ring round ' .. id .. ', or the bar is gone')
+  assert(not bindings['reader-SPACE'] and not bindings['reader-UP'] and not bindings['reader-DOWN'] and not bindings['reader-LEFT'] and not bindings['reader-RIGHT'],
+    name .. ' takes keys of the video')
+end
+-- it is to be seen in every theme, on the page and on the bar over a white picture
+local function light(c)
+  local v = {}
+  for i = 1, 3 do local p = tonumber(c:sub(2 * i - 1, 2 * i), 16) / 255; v[i] = p <= 0.04045 and p / 12.92 or ((p + 0.055) / 1.055) ^ 2.4 end
+  return 0.2126 * v[3] + 0.7152 * v[2] + 0.0722 * v[1] -- (blue comes first here)
+end
+for i, th in ipairs(THEMES) do
+  local c = K.colors(i)
+  for _, under in ipairs({ 'surface0', 'surface1', 'surface2', 'scrim' }) do
+    assert((light(c.accent) + 0.05) / (light(c[under]) + 0.05) >= 3, th.name .. ': the ring can’t be seen on ' .. under)
+  end
+end
+-- a held Tab goes on slowly, and tells no more than it does
+local hold, steps, heard = bindings['reader-TAB'], 0, told
+for i = 1, 40 do -- one second of a held key
+  clock = clock + 0.025
+  hold({ event = i == 1 and 'down' or 'repeat' })
+  if told ~= heard then steps, heard = steps + 1, told end
+end
+hold({ event = 'up' }); assert(told == heard, 'letting go is a step')
+assert(steps >= 4 and steps <= 8, steps .. ' steps in a second')
+-- some seconds after the last key the video has its keys and its picture again
+for _ = 1, 20 do clock = clock + 0.25; st.reader.tick(true) end
+assert(st.reader.thing(), 'too soon')
+for _ = 1, 20 do clock = clock + 0.25; st.reader.tick(true) end
+assert(on() == 'window' and not ring() and not controls_visible(clock) and not bindings['reader-ENTER'], 'it stays')
+key('TAB'); for _ = 1, 80 do clock = clock + 0.25; st.reader.tick(false) end
+assert(on() == 'b Menu', 'gone while the video is paused')
+bindings['reader-ESC'](); assert(not ring(), 'Esc leaves the ring')
+-- fullscreen says so
+tell('fullscreen', true); assert(look().said == 'Fullscreen')
+tell('fullscreen', false); assert(look().said == 'Window')
 st.paused = true
 
 -- and quiet again
