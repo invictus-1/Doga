@@ -193,6 +193,138 @@ press(need(by, 'i Cancel'))
 assert(select(2, look())['b Remove made up'], 'removed in one step')
 st.L.close()
 
+-- the keyboard: Tab goes through what can be pressed, and what it stops at is told as the one it is on
+local gone = mp.remove_key_binding
+mp.remove_key_binding = function(n) bindings[n] = nil; return gone(n) end
+local function on() -- the thing the keyboard is on
+  local list = look()
+  for _, x in ipairs(list) do if x.n == list.top then return x.role .. ' ' .. x.name, x end end
+  return 'window'
+end
+local function key(k) asked = {}; clock = clock + 1; assert(bindings['reader-' .. k], 'no key ' .. k)(); return (on()) end
+st.paused = true
+assert(on() == 'window' and not bindings['reader-ENTER'] and not bindings['reader-SPACE'] and not bindings['reader-UP'], 'keys taken before Tab')
+local first = key('TAB')
+assert(first == 'b Menu', first)
+local function tour(most)
+  local stops, start = {}, on()
+  for _ = 1, most do
+    local now = key('TAB')
+    if now == start then return stops, start end
+    stops[#stops + 1] = now
+  end
+  error('Tab does not come round: ' .. table.concat(stops, ' | '))
+end
+local stops = table.concat((tour(30)), ' | ')
+for _, x in ipairs({ 'b Play', 'k Mute', 's Volume', 's Position', 'k Playlist', 'k Info', 'k Fullscreen', 'b Subtitles, ' }) do did(x, stops) end
+local last = key('Shift+TAB')
+assert(key('TAB') == 'b Menu' and last ~= 'b Menu', last)
+-- on the picture Enter is for the thing, Space and the arrows are still the video's
+while on() ~= 'k Playlist' do key('TAB') end
+assert(not bindings['reader-SPACE'] and not bindings['reader-UP'] and not bindings['reader-LEFT'], 'the film has lost its keys')
+key('ENTER')
+assert(st.panel and look().said == 'Playlist open. Tab goes into it.', look().said)
+-- the list is one stop, at the video that plays; the arrows go on in it, and it scrolls along
+assert(key('TAB'):find('r 03 Show - 03', 1, true), on())
+local a1, a2, a3 = key('UP'), key('UP'), key('UP')
+assert(a1 == 'r 02 Show - 02' and a2 == 'r 01 Show - 01' and a3 == a2, a1 .. ' | ' .. a2 .. ' | ' .. a3)
+for _ = 1, 29 do key('DOWN') end
+local _, there = on()
+assert(there.name == '30 Show - 30' and there.w > 0, 'the row the keyboard is on is not in sight')
+key('ENTER'); did('playlist-play-index 29', table.concat(asked, '\n'))
+assert(not key('TAB'):find('^r '), 'every row is a stop')
+key('Shift+TAB')
+assert(on():find('r 03 Show - 03', 1, true), on()) -- the list is entered at the video that plays
+-- closed under the keyboard: back to its button
+bindings['toggle-playlist']()
+assert(not st.panel and on() == 'k Playlist' and look().said == 'Playlist closed', on())
+-- P without Tab moves nothing
+bindings['reader-ESC']()
+assert(on() == 'window' and not bindings['reader-ENTER'] and not bindings['reader-ESC'], 'Esc')
+bindings['toggle-playlist'](); assert(on() == 'window'); clock = clock + 6
+assert(key('TAB'):find('r 03', 1, true), on())
+-- a click with the mouse gives the keys back
+on_left({ event = 'down' }); on_left({ event = 'up' })
+assert(on() == 'window' and not bindings['reader-ENTER'] and not bindings['reader-UP'], 'the mouse')
+bindings['toggle-playlist'](); clock = clock + 6
+
+-- the details
+bindings['toggle-info'](); did('Info open. The keys stay with the video. ', look().said)
+bindings['toggle-info'](); assert(look().said == 'Info closed')
+-- pause, by whatever it was
+st.idle = false
+tell('pause', false); assert(look().said == 'Playing')
+tell('pause', true); assert(look().said == 'Paused')
+n = look().news
+tell('pause', true); assert(look().news == n, 'said without a change')
+-- jumps: once for several, when the last is over, and the place it came to
+do
+  local later, real, prop = {}, mp.add_timeout, mp.get_property_number
+  local seeking, get0 = true, mp.get_property_bool
+  mp.add_timeout = function(t, fn) local x = { fn = fn, t = t }; function x.kill() x.dead = true end; later[#later + 1] = x; return x end
+  mp.get_property_number = function(k, ...) if k == 'time-pos' then return 85.7 end return prop(k, ...) end
+  mp.get_property_bool = function(k, ...) if k == 'seeking' then return seeking end return get0(k, ...) end
+  local function run() local l = later; later = {}; for _, x in ipairs(l) do if not x.dead then x.fn() end end end
+  for _ = 1, 5 do bindings['seek-fwd']() end
+  n = look().news
+  run(); assert(look().news == n, 'said before it was there')
+  seeking = false
+  run(); all = look()
+  assert(all.said == '1:25' and tonumber(all.news) == tonumber(n) + 1, all.said .. ' ' .. all.news .. ' after ' .. n)
+  run(); assert(look().news == all.news)
+  mp.add_timeout, mp.get_property_number, mp.get_property_bool = real, prop, get0
+end
+
+-- the settings: a dialog of its own; every stop has a name and is in a named part, and it comes round
+bindings['reader-TAB']()
+local before_it = on()
+bindings.settings()
+assert(on() == 'd Settings', on())
+assert(key('TAB') == 't General', on())
+assert(key('RIGHT') == 't Playback' and st.settings.section == 'General', 'an arrow chooses by itself')
+key('SPACE'); assert(st.settings.section == 'Playback' and on() == 't Playback', on())
+for _, name in ipairs({ 'General', 'Playback', 'Subtitles', 'Audio', 'Mouse', 'Hotkeys', 'Problems', 'About' }) do
+  while on() ~= 't ' .. name do key(on():find('^t ') and (name == 'General' and 'LEFT' or 'RIGHT') or 'TAB') end
+  key('ENTER')
+  local list = look()
+  local part = {}
+  for _, x in ipairs(list) do
+    part[x.depth] = x
+    if x.role ~= 'x' and x.name == '' then error(name .. ': a ' .. x.role .. ' without a name') end
+    if x.role == 'c' then assert(part[x.depth - 1].role == 'g' and x.flags:find('[Cc]'), name .. ': ' .. x.name .. ' is in no part, or has no state') end
+  end
+  tour(60)
+end
+while on() ~= 't General' do key('LEFT') end
+key('ENTER')
+while on() ~= 'c Off' or state('Always on top', 'Off').n ~= look().top do key('TAB') end
+key('LEFT'); assert(on() == 'c On' and cfg.ontop == false); key('SPACE')
+assert(cfg.ontop == true and state('Always on top', 'On').flags == 'pC')
+key('RIGHT'); key('ENTER'); assert(cfg.ontop == false)
+-- a new hotkey takes every key
+while on() ~= 't Hotkeys' do key(on():find('^t ') and 'RIGHT' or 'TAB') end
+key('ENTER'); key('TAB'); key('TAB'); assert(on() == 'b Play / pause, Space', on())
+key('ENTER'); assert(st.capture == 'pause' and not bindings['reader-TAB'] and not bindings['reader-ENTER'], 'a key is caught by the reader')
+stop_capture(); look(); assert(bindings['reader-TAB'] and bindings['reader-ENTER'])
+cfg.keys.pause = 'TAB'; look(); assert(not bindings['reader-TAB'], 'somebody’s own key'); cfg.keys.pause = nil
+bindings.settings()
+assert(not st.settings and on() == before_it, 'not back where it was: ' .. on())
+-- the menu, by its button
+while on() ~= 'b Menu' do key('TAB') end
+key('ENTER'); assert(on():find('^m '), on())
+key('DOWN'); local one = on(); key('DOWN'); assert(on() ~= one and key('UP') == one and not one:find('Close'), one)
+bindings.escape(); assert(on() == 'b Menu', on())
+
+-- a key while the page rests: it is asked for first, and then the key counts
+messages['doga-access']('off')
+told = nil
+bindings['reader-TAB']()
+assert(told and not told:find('\n'), 'nobody was asked')
+messages['doga-access']('on')
+assert(on() ~= 'b Menu' and on() ~= 'window', 'the key was lost: ' .. on())
+st.reader.leave(); assert(on() == 'window')
+st.paused = true
+
 -- and quiet again
 messages['doga-access']('off')
 told = nil

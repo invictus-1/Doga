@@ -307,6 +307,7 @@ A.start({
   listen = function() end,
   front = function(all) return 1, #all end,
   over = function() end,
+  layer = function() return st.screen end, -- Tab goes through its places, Enter and Space press them
   kind = function(z)
     local n = { key = z.id, role = 'b', press = true }
     if z.id == 'browse' then n.name, n.more = tr('Install to||folder'), (st.dir:gsub('/', '\\')) end

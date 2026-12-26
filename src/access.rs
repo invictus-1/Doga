@@ -109,6 +109,13 @@ struct Tree {
     by: HashMap<u64, usize>,
 }
 
+impl Node {
+    /// The keyboard can go there: Tab and the arrows do (`ui/access.lua`).
+    fn takes_keys(&self) -> bool {
+        !self.dead && (self.press || self.role == Role::Slider)
+    }
+}
+
 impl Tree {
     /// What `ui/access.lua` sends: a line about the whole, then one for each thing with how deep it is in.
     fn read(text: &str) -> Option<Tree> {
@@ -166,6 +173,8 @@ static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static AWAKE: AtomicBool = AtomicBool::new(false);
 /// The number of the last message that was said.
 static SAID: AtomicU64 = AtomicU64::new(0);
+/// The thing the keyboard was last told to be on. It outlives a page that rests.
+static KEYBOARD: AtomicU64 = AtomicU64::new(1);
 static ASKED: Mutex<Option<Instant>> = Mutex::new(None);
 static JOBS: Mutex<Option<(Sender<Job>, JoinHandle<()>)>> = Mutex::new(None);
 /// Where the video is and how long it is, in seconds.
@@ -361,6 +370,18 @@ fn different<'a>(old: &'a Tree, new: &'a Tree) -> Vec<(&'a Node, &'a Node)> {
     new.nodes.iter().filter_map(|b| Some((&old.nodes[*old.by.get(&b.id)?], b))).filter(|(a, b)| !same(a, b)).collect()
 }
 
+/// Of those, what a message has not said already: "Paused" is enough, without the new name of the button
+/// the keyboard is on.
+fn unsaid<'a>(old: &'a Tree, new: &'a Tree, news: bool) -> Vec<(&'a Node, &'a Node)> {
+    different(old, new).into_iter().filter(|(_, b)| !(news && new.focus != 0 && b.id == new.nodes[new.focus].id)).collect()
+}
+
+/// Where the keyboard is now, if it was elsewhere when this was last asked.
+fn moved(t: &Tree, last: &AtomicU64) -> Option<u64> {
+    let now = t.nodes[t.focus].id;
+    (last.swap(now, SeqCst) != now).then_some(now)
+}
+
 /// A new description: keeps it, and tells what is different from the last to those who listen.
 unsafe fn changed(t: Tree) {
     let new = Arc::new(t);
@@ -379,17 +400,19 @@ unsafe fn changed(t: Tree) {
         let (say, what) = (BSTR::from(new.news.1.as_str()), BSTR::from("doga"));
         raise(1, &|e| { (l.notify)(e, NotificationKind_Other.0, NotificationProcessing_MostRecent.0, *(&say as *const BSTR as *const *const c_void), *(&what as *const BSTR as *const *const c_void)); });
     }
-    let Some(old) = old else { return };
     // what is there is another: the things themselves, not their texts
     let shape = |t: &Tree| t.nodes.iter().filter(|n| n.role != Role::Text).map(|n| n.id).collect::<Vec<_>>();
-    if shape(&old) != shape(&new) {
+    if old.as_ref().is_some_and(|old| shape(old) != shape(&new)) {
         raise(1, &|e| { (l.layout)(e, StructureChangeType_ChildrenInvalidated.0, null_mut(), 0); });
     }
-    let (a, b) = (&old.nodes[old.focus], &new.nodes[new.focus]);
-    if a.id != b.id && GetForegroundWindow() == window() {
-        raise(b.id, &|e| { (l.event)(e, UIA_AutomationFocusChangedEventId.0); });
+    // (also after a rest, where there is no old one: it may have been Tab that ended it)
+    if let Some(id) = moved(&new, &KEYBOARD) {
+        if GetForegroundWindow() == window() {
+            raise(id, &|e| { (l.event)(e, UIA_AutomationFocusChangedEventId.0); });
+        }
     }
-    let all = different(&old, &new);
+    let Some(old) = old else { return };
+    let all = unsaid(&old, &new, news);
     for (a, b) in all.iter().take(if all.len() > MANY { 0 } else { MANY }) {
         let say = |p: UIA_PROPERTY_ID, was: VARIANT, is: VARIANT| raise(b.id, &|e| { (l.changed)(e, p.0, &was, &is); });
         let state = |on: Option<bool>| VARIANT::from(on.map_or(0, |o| o as i32));
@@ -480,8 +503,7 @@ impl IRawElementProviderSimple_Impl for El_Impl {
             UIA_HelpTextPropertyId if !n.help.is_empty() => n.help.as_str().into(),
             UIA_AutomationIdPropertyId => format!("{:x}", n.id).as_str().into(),
             UIA_IsEnabledPropertyId => (!n.dead).into(),
-            // the keys go to the window, or to what lies over it: nothing smaller takes them
-            UIA_IsKeyboardFocusablePropertyId => (i == 0 || i == t.focus).into(),
+            UIA_IsKeyboardFocusablePropertyId => (i == 0 || i == t.focus || n.takes_keys()).into(),
             UIA_HasKeyboardFocusPropertyId => (i == t.focus && unsafe { GetForegroundWindow() } == window()).into(),
             UIA_IsOffscreenPropertyId if i > 0 => n.away.into(),
             UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => true.into(),
@@ -527,7 +549,7 @@ impl IRawElementProviderFragment_Impl for El_Impl {
         Ok(UiaRect { left: p[0] as f64, top: p[1] as f64, width: r.w as f64, height: r.h as f64 })
     }
     fn GetEmbeddedFragmentRoots(&self) -> Result<*mut SAFEARRAY> { none() }
-    fn SetFocus(&self) -> Result<()> { Ok(()) }
+    fn SetFocus(&self) -> Result<()> { if self.0 != 1 && self.with(Node::takes_keys)? { self.tell("focus", 0.0)?; } Ok(()) }
     fn FragmentRoot(&self) -> Result<IRawElementProviderFragmentRoot> { Ok(El(1).into()) }
 }
 impl IRawElementProviderFragmentRoot_Impl for El_Impl {
@@ -609,6 +631,23 @@ mod tests {
         assert_eq!((second.chosen, second.away, second.on, second.open), (Some(false), true, None, None));
         assert_eq!((number(volume), end(volume), words(volume)), (40.0, 150.0, "40 %".to_string()));
         assert!(first.r.has(99, 29) && !first.r.has(100, 29) && !second.r.has(0, 0));
+    }
+
+    #[test]
+    fn the_keyboard_is_told_once_where_it_goes() {
+        let (at, last) = (|id: &str| Tree::read(&PAGE.replacen("3\t5\t", &format!("3\t{id}\t"), 1)).unwrap(), AtomicU64::new(1));
+        assert_eq!(moved(&at("0"), &last), None); // the window, as at the start
+        assert_eq!([moved(&at("3"), &last), moved(&at("3"), &last), moved(&at("5"), &last), moved(&at("0"), &last)], [Some(3), None, Some(5), Some(1)]);
+        let t = at("0");
+        let takes: Vec<u64> = t.nodes.iter().filter(|n| n.takes_keys()).map(|n| n.id).collect();
+        assert_eq!(takes, [3, 4, 5]); // rows and the slider, not the list
+    }
+
+    #[test]
+    fn a_message_and_the_thing_under_the_keyboard_are_not_said_twice() {
+        let (old, new) = (Tree::read(PAGE).unwrap(), Tree::read(&PAGE.replace("=40", "=45").replace("pac", "paC")).unwrap());
+        let ids = |news| unsaid(&old, &new, news).iter().map(|(_, b)| b.id).collect::<Vec<_>>();
+        assert_eq!((ids(false), ids(true)), (vec![4, 5], vec![4])); // the keyboard is on 5
     }
 
     #[test]

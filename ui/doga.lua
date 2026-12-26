@@ -1900,8 +1900,8 @@ local function cm_main()
     { label = tr('Speed'), sub = cm_speed, value = math.abs(sp - 1) > 0.001 and K.words.num(string.format('%g×', sp)) or nil, disabled = nofile },
     { label = tr('Theme'), sub = cm_theme, value = THEMES[theme_i].name },
     { sep = true },
-    { label = tr('Playlist'), key = hotkey_label('playlist'), check = st.panel, fn = function() st.panel = not st.panel; apply_margin(); save_settings() end },
-    { label = tr('Info'), key = hotkey_label('info'), check = st.info, disabled = nofile, fn = function() st.info = not st.info end },
+    { label = tr('Playlist'), key = hotkey_label('playlist'), check = st.panel, fn = function() st.show_panel(not st.panel) end },
+    { label = tr('Info'), key = hotkey_label('info'), check = st.info, disabled = nofile, fn = function() st.show_info(not st.info) end },
     { label = tr('Fullscreen'), key = hotkey_label('full'), check = st.fs, desktop = true, fn = function() mp.commandv('cycle', 'fullscreen') end },
     { label = tr('Always on top'), key = hotkey_label('ontop'), check = cfg.ontop, desktop = true, fn = function() set_ontop(not cfg.ontop) end },
     { sep = true },
@@ -2525,7 +2525,7 @@ local function section_rows(name)
   if name == 'General' then
     local cols = st.set_narrow and 2 or #THEMES
     local th_h = 40 + math.ceil(#THEMES / cols) * 98 + 4
-    rows[#rows + 1] = { h = th_h, draw = function(x, y, w, clip)
+    rows[#rows + 1] = { h = th_h, name = tr('Theme'), draw = function(x, y, w, clip)
       txt(x, y + 22 * s, tr('Theme'), { size = 14, weight = 500, extra = clip })
       local tw = math.min(150 * s, (w - (cols - 1) * 12 * s) / cols)
       local ch = 86 * s
@@ -2616,17 +2616,19 @@ local function section_rows(name)
         st.sbuttons(clip, rx, y, { { 'set-adelay', tr('Reset||back to 0'), { d = 0 } }, { 'set-adelay', tr('{n} ms||milliseconds', { n = '+50' }), { d = 0.05 } },
           { 'set-adelay', tr('{n} ms||milliseconds', { n = '−50' }), { d = -0.05 } } })
       end)
-    rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
+    local heading = { h = 40, name = tr('Output device'), draw = function(x, y, w, clip)
       txt(x, y + 26 * s, K.upper(tr('Output device')), { size = 10, weight = 600, color = T.muted, extra = '\\fsp1.5' .. clip })
     end }
+    rows[#rows + 1] = heading
     local cur = mp.get_property('audio-device') or 'auto'
     local devices = {}
     for _, d in ipairs(mp.get_property_native('audio-device-list') or {}) do
       -- the normal Windows devices only (skip duplicates mpv lists from other backends)
       if d.name == 'auto' or d.name:match('^wasapi/') then devices[#devices + 1] = d end
     end
-    for _, d in ipairs(devices) do
-      rows[#rows + 1] = { h = 40, draw = function(x, y, w, clip)
+    heading.goes_on = #devices > 0 -- for a screen reader they are one part with that name
+    for i, d in ipairs(devices) do
+      rows[#rows + 1] = { h = 40, ends = i == #devices, draw = function(x, y, w, clip)
         local on = d.name == cur
         if on or within(x, y, w, 40 * s) then fill(rect(x - 8 * s, y, w + 16 * s, 40 * s), T.surface2, 0, clip) end
         if on then fill(diamond(x + 8 * s, y + 20 * s, 5 * s), T.accent, 0, clip) end
@@ -2797,7 +2799,7 @@ local function draw_settings()
     elseif st.telling then
       st.aside(function() rw.draw(x0, y, w0, clip) end)
     end
-    if st.telling and rw.name then st.ax.close() end
+    if st.telling and (rw.name and not rw.goes_on or rw.ends) then st.ax.close() end
     y = y + rh
   end
   if S.max_scroll > 0 then -- thin scroll indicator
@@ -4473,15 +4475,55 @@ local function row_slot()
   return math.max(1, math.min(#st.playlist + 1, slot))
 end
 
+-- The playlist and the details open and close; a screen reader says so, and where the keyboard goes.
+function st.show_panel(open)
+  st.panel = open; apply_margin(); save_settings()
+  if not st.say then return end
+  if open then st.reader.into('pl-') else st.reader.out('playlist') end
+  st.say(open and tr('Playlist open. Tab goes into it.') or tr('Playlist closed'))
+end
+function st.show_info(open)
+  st.info = open
+  if not st.say or st.idle then return end
+  if not open then st.say(tr('Info closed')); return end
+  local state, detail = signal_state()
+  st.say(tr('Info open. The keys stay with the video.') .. ' ' .. tr(state) .. (detail ~= '' and ', ' .. detail or ''))
+end
+-- A jump by hand: a screen reader says where the video is now, once the last of several is over.
+do
+  local timer, n = nil, 0
+  function st.jumped()
+    if not st.say or st.idle then return end
+    if timer then timer:kill() end
+    local waits = 0
+    local function tell()
+      timer = nil
+      if mp.get_property_bool('seeking') and waits < 20 then
+        waits = waits + 1
+        timer = mp.add_timeout(0.1, tell)
+        return
+      end
+      local at = mp.get_property_number('time-pos')
+      if st.idle or not at then return end
+      at, n = math.max(0, math.floor(at)), n + 1
+      st.say(at >= 3600 and string.format('%d:%02d:%02d', math.floor(at / 3600), math.floor(at / 60) % 60, at % 60)
+        or string.format('%d:%02d', math.floor(at / 60), at % 60), 'at ' .. n)
+      render()
+    end
+    timer = mp.add_timeout(0.35, tell) -- (a key that is held comes again sooner)
+  end
+end
+function st.seek(by) mp.commandv('no-osd', 'seek', by); st.jumped() end
+
 local ACTIONS = {
   play = function() st.play_pause() end,
-  back = function() mp.commandv('no-osd', 'seek', -cfg.seek_step) end,
-  fwd = function() mp.commandv('no-osd', 'seek', cfg.seek_step) end,
+  back = function() st.seek(-cfg.seek_step) end,
+  fwd = function() st.seek(cfg.seek_step) end,
   mute = function() mp.commandv('cycle', 'mute') end,
   full = function() mp.commandv('cycle', 'fullscreen') end,
-  info = function() st.info = not st.info end,
-  playlist = function() st.panel = not st.panel; apply_margin(); save_settings() end,
-  ['pl-close'] = function() st.panel = false; apply_margin(); save_settings() end,
+  info = function() st.show_info(not st.info) end,
+  playlist = function() st.show_panel(not st.panel) end,
+  ['pl-close'] = function() st.show_panel(false) end,
   ['pl-open'] = function() mp.commandv('script-message-to', 'main', 'doga-open') end,
   ['idle-open'] = function() mp.commandv('script-message-to', 'main', 'doga-open') end,
   ['chip-audio'] = function() st.menu = st.menu ~= 'chip-audio' and 'chip-audio' or nil end,
@@ -4517,6 +4559,7 @@ local ACTIONS = {
     local nxt = st.chapters[z.data.i + 2]
     if nxt then
       mp.commandv('seek', nxt.time, 'absolute')
+      st.jumped()
     elseif (mp.get_property_number('playlist-pos') or 0) + 1 < (mp.get_property_number('playlist-count') or 0) then
       -- the ending was all that was left: this one counts as watched
       st.finished = true
@@ -4548,7 +4591,10 @@ end
 
 local function on_left(e)
   msg.debug('left', e.event, st.mx, st.my)
-  if e.event == 'down' then skip_intro() end
+  if e.event == 'down' then
+    skip_intro()
+    if st.say then st.reader.leave() end -- the mouse is used: Enter and the arrows are the video's again
+  end
   if e.event == 'down' or e.event == 'press' then
     render() -- make sure zones match what's on screen
     local z = hit()
@@ -4725,7 +4771,7 @@ end
 mp.add_key_binding(nil, 'play-pause', function() st.play_pause() end)
 mp.add_key_binding(nil, 'play', function() st.play_pause(true) end)
 mp.add_key_binding(nil, 'toggle-playlist', function()
-  st.panel = not st.panel; apply_margin(); save_settings(); render()
+  st.show_panel(not st.panel); render()
 end)
 -- From the host's updater (src/update.rs).
 mp.register_script_message('doga-update', function(state, version, extra)
@@ -4758,7 +4804,7 @@ end)
 mp.register_script_message('doga-panel', function(v)
   st.panel = v == 'open'; apply_margin(); save_settings(); render()
 end)
-mp.add_key_binding(nil, 'toggle-info', function() st.info = not st.info; render() end)
+mp.add_key_binding(nil, 'toggle-info', function() st.show_info(not st.info); render() end)
 mp.add_key_binding(nil, 'open', function() mp.commandv('script-message-to', 'main', 'doga-open') end)
 mp.add_key_binding(nil, 'cycle-theme', function()
   set_theme(theme_i + 1); save_settings()
@@ -4828,8 +4874,9 @@ mp.register_script_message('doga-explorer', function(v)
   render()
 end)
 mp.add_key_binding(nil, 'toggle-ontop', function() set_ontop(not cfg.ontop) end)
-mp.add_key_binding(nil, 'seek-back', function() mp.commandv('no-osd', 'seek', -cfg.seek_step) end, { repeatable = true })
-mp.add_key_binding(nil, 'seek-fwd', function() mp.commandv('no-osd', 'seek', cfg.seek_step) end, { repeatable = true })
+mp.add_key_binding(nil, 'seek-back', function() st.seek(-cfg.seek_step) end, { repeatable = true })
+mp.add_key_binding(nil, 'seek-fwd', function() st.seek(cfg.seek_step) end, { repeatable = true })
+mp.add_key_binding(nil, 'jumped', function() st.jumped() end) -- after a jump that input.conf makes itself
 mp.add_key_binding(nil, 'context-menu', function()
   if st.settings then return end
   skip_intro()
@@ -4867,7 +4914,7 @@ mp.add_key_binding(nil, 'escape', function()
   elseif st.L.on then st.L.up()
   elseif st.menu then st.menu = nil
   elseif st.drag then st.drag = nil
-  elseif st.info then st.info = false
+  elseif st.info then st.show_info(false)
   elseif st.fs then mp.set_property_bool('fullscreen', false) end
   render()
 end)
@@ -4927,7 +4974,10 @@ obs('idle-active', 'bool', function(v)
   if st.idle then refresh_continue() end
   st.tell_playing()
 end)
-obs('pause', 'bool', function(v) st.paused = v; st.tell_playing() end)
+obs('pause', 'bool', function(v)
+  if st.say and v ~= nil and v ~= st.paused and not st.idle then st.say(v and tr('Paused||the video') or tr('Playing||the video')) end
+  st.paused = v; st.tell_playing()
+end)
 obs('time-pos', 'number', function(v)
   st.pos = v or 0
   if v and st.path and not st.handle(st.path) then st.last_good = { path = st.path, pos = v, dur = st.dur, asked = st.path == st.asked } end
@@ -5335,7 +5385,7 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
       return b(z.data.tab == 'library' and tr('Library') or tr('Directories'), { role = 't', only = true, chosen = st.L.tab == z.data.tab })
     end,
     ['lib-reset'] = function() return b(tr('Show all||videos')) end,
-    ['set-close'] = function() return b(tr('Close')) end,
+    ['set-close'] = function() return b(tr('Close'), { late = true }) end,
     ['set-nav'] = function(z) return { role = 't', press = true, chosen = st.settings.section == z.data.name } end,
     ['set-theme'] = function(z) return b(THEMES[z.data.i].name, { role = 'c', chosen = z.data.i == theme_i }) end,
     ['set-seg'] = function(z) return { role = 'c', press = true, chosen = z.data.on and true or false } end,
@@ -5350,6 +5400,15 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
   for _, id in ipairs({ 'bar', 'pl-row', 'cw-row', 'lib-row', 'lib-group', 'lib-remove', 'cm-item', 'cm-step' }) do KIND[id] = function() return false end end
 
   local page = { render = render }
+  -- For the keyboard: what is on top, whether keys are caught for something else (a new hotkey), and
+  -- whether one is somebody's own hotkey.
+  function page.layer()
+    return st.settings and 'settings' or st.cm and 'menu' or st.menu and 'tracks' or st.L.on and 'library' or (st.idle or st.demo_idle) and 'idle' or 'video'
+  end
+  function page.busy() return st.capture ~= nil end
+  function page.taken(k)
+    for _, own in pairs(cfg.keys) do if own == k then return true end end
+  end
   function page.kind(z)
     local key = key_of_zone(z)
     local row = rows[key]
@@ -5375,9 +5434,9 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
     if st.cm then
       local head, more = st.cm.items[1] and st.cm.items[1].header, nil
       for _, it in ipairs(st.cm.items) do if head and it.disabled and not it.fn then more = it.label end end -- what a question adds
-      return { key = 'menu ' .. (head or ''), role = 'm', name = head or tr('Menu'), more = more, kids = { b(tr('Close'), { key = 'close', act = key('escape') }) } }
+      return { key = 'menu ' .. (head or ''), role = 'm', name = head or tr('Menu'), more = more, kids = { b(tr('Close'), { key = 'close', late = true, act = key('escape') }) } }
     end
-    if st.menu then return { key = 'tracks', role = 'm', name = tr('Audio') .. ', ' .. tr('Subtitles'), kids = { b(tr('Close'), { key = 'close', act = key('escape') }) } } end
+    if st.menu then return { key = 'tracks', role = 'm', name = tr('Audio') .. ', ' .. tr('Subtitles'), kids = { b(tr('Close'), { key = 'close', late = true, act = key('escape') }) } } end
   end
   -- What nothing on the page shows: the menu of the right mouse button, and the volume where a narrow
   -- window has no room for it (the wheel sets it there).
@@ -5409,12 +5468,20 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
     render()
     return find(node)
   end
+  -- the keyboard goes to a thing that is scrolled out of sight
+  function page.reveal(node)
+    if not node.away then return end
+    local inside, last = st.inside, st.last_move
+    show(node)
+    st.inside, st.last_move = inside, last
+  end
   function page.act(what, node, value)
     if what == 'set' then
       value = tonumber(value)
       if not value or value ~= value then return end
       if node.at == 1 and st.dur > 0 then
         mp.commandv('seek', math.max(0, math.min(st.dur, value)), 'absolute+exact')
+        st.jumped()
       elseif node.at == 2 then
         st.change_volume(math.max(0, math.min(150, value)) - (mp.get_property_number('volume') or 100))
       end
@@ -5461,6 +5528,7 @@ if not OPT.android then (function() -- (a function: the page is close to the 200
     -- a volume is said each time; how far a download is only once
     A.say(o.bar and words .. ' ' .. tr('{n}%', { n = o.bar }) or words, (o.value or o.lead == tr('Update||a newer Dōga')) and words or nil)
   end
+  st.reader = A
   A.start(page)
 end)() end
 

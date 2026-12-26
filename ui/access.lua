@@ -11,12 +11,14 @@ local mp = require 'mp'
 local A = { on = false, asked = false, whole = {} }
 local EVERY = 0.2 -- seconds between two descriptions, at least
 -- A thing: { key, role, name, more (said with the name), help, press, on, chosen, open, dead, away, value, at, of, kids }
-local page -- { render, listen(on), kind(zone), front(all) -> from, to, over() -> the topmost layer, act(what, node, value) }
+local page -- { render, listen(on), kind(zone), front(all) -> from, to, over() -> the topmost layer, act(what, node, value),
+           -- layer() -> what is on top, busy() -> no keys now, reveal(node) }
 local items, layer_away, hushed
 local last_t, timer = -1, nil
 local numbers, count = {}, 1 -- each thing keeps its number as long as Dōga is open
 local told, sent = {}, nil
 local news_n, news, news_key, news_t = 0, '', nil, 0
+local K = { order = {}, layers = {} } -- the keyboard, further down
 
 -- What a thing is, as src/access.rs reads it:
 -- b button, c one of several, k switch, l list, r row, m menu, i menu item, t tab, x text,
@@ -33,11 +35,12 @@ function A.start(p)
     A.asked = true
     items, sent, told, A.whole = nil, nil, {}, {}
     page.listen(A.on)
-    if A.on then page.render() end
+    if A.on then page.render(); K.woken() end
   end)
   mp.register_script_message('doga-access-do', function(what, n, value)
     local node = A.on and told[tonumber(n)]
-    if node and not node.dead then page.act(what, node, value) end
+    if node and what == 'focus' then K.put(node)
+    elseif node and not node.dead then page.act(what, node, value) end
   end)
 end
 
@@ -93,6 +96,169 @@ function A.say(text, key)
   if not A.on then mp.commandv('script-message-to', 'main', 'doga-access', table.concat({ news_n, 0, news }, '\t')) end
 end
 
+---------------------------------------------------------------------------
+-- The keyboard. While someone listens, Tab and Shift+Tab go through what can be pressed, and the thing
+-- they stop at is told as the one the keyboard is on. Things of one kind side by side (rows, choices, tabs)
+-- are one stop, and the arrows go on inside. Enter presses the thing, and over the picture Space does too.
+-- On the picture itself Enter, Space and the arrows stay what they are until Tab was pressed: then Enter
+-- is for the thing, up to Esc or a click with the mouse. Nothing of it is drawn.
+---------------------------------------------------------------------------
+-- K.layers: what lies over what, each with the key of the thing the keyboard is on: { name, key }
+local function stands(n) return n.press and not n.dead or n.role == 's' end
+local function in_menu(n) return n.up and n.up.role == 'm' end
+-- the things n is one stop with
+local function set_of(n)
+  if in_menu(n) or not stands(n) then return end
+  if n.up and n.up.role == 'l' then return n.up.k end
+  if n.role == 'r' or n.role == 'c' or n.role == 't' then return (n.up and n.up.k or '') .. ' ' .. n.role end
+end
+local function top() return K.layers[#K.layers] end
+local function on_thing()
+  local key = top() and top().key
+  if key then for _, n in ipairs(K.order) do if n.k == key then return n end end end
+end
+
+-- where Tab stops
+local function stops(at)
+  local one, all, late = {}, {}, {}
+  for _, n in ipairs(K.order) do
+    local s = set_of(n)
+    if s and (not one[s] or n == at or n.chosen and one[s] ~= at) then one[s] = n end
+  end
+  for _, n in ipairs(K.order) do
+    local s, over = set_of(n), n.up and set_of(n.up) -- (what belongs to a row comes with that row only)
+    if stands(n) and (not s or one[s] == n) and (not over or one[over] == n.up) then
+      local to = n.late and late or all -- (a Close comes last)
+      to[#to + 1] = n
+    end
+  end
+  for _, n in ipairs(late) do all[#all + 1] = n end
+  return all
+end
+
+-- now: this drawing is told at once
+local function again() last_t = -1; page.render() end
+
+function K.put(n)
+  if not page.layer or not top() or not stands(n) then return end
+  K.used, top().key = true, n.k
+  if page.reveal then page.reveal(n) end
+  again()
+end
+-- A press of a key while the page rests: it is asked for first.
+function K.when_awake(fn)
+  if A.on then return fn() end
+  K.todo, K.todo_t = fn, mp.get_time()
+  mp.commandv('script-message-to', 'main', 'doga-access', table.concat({ news_n, 0, news }, '\t'))
+  mp.add_timeout(0.6, function() -- nobody listens any more: the keys do again what they always did
+    if K.todo == fn and not A.on then K.todo = nil; A.leave(); K.free() end
+  end)
+end
+function K.woken()
+  local fn = K.todo
+  K.todo = nil
+  if fn and mp.get_time() - K.todo_t < 2 then fn() end
+end
+
+local function step(by)
+  again()
+  local at = on_thing()
+  local all, to = stops(at), nil
+  if K.into and by > 0 then -- a part that has just opened
+    for _, n in ipairs(all) do
+      if n.up and n.up.role == 'l' then to = n; break end
+      if not to and n.k:sub(1, #K.into) == K.into then to = n end
+    end
+  end
+  K.into = nil
+  if not to and #all > 0 then
+    local i = by > 0 and 0 or #all + 1
+    for j, n in ipairs(all) do if n == at then i = j end end
+    to = all[(i + by - 1) % #all + 1]
+  end
+  if to then K.put(to) end
+end
+local function beside(by)
+  again()
+  local at = on_thing()
+  if not at then return step(by) end
+  local s, all, i = set_of(at), {}, nil
+  for _, n in ipairs(K.order) do
+    if stands(n) and n.up == at.up and set_of(n) == s then all[#all + 1] = n; if n == at then i = #all end end
+  end
+  if i and all[i + by] then K.put(all[i + by]) end
+end
+local function press()
+  again()
+  local at = on_thing()
+  if at and at.press and not at.dead then page.act('press', at); again() end
+end
+
+-- Forced, and only while each is needed: at every other time a key does what it always did.
+local KEYS = { { 'TAB', step, 1 }, { 'Shift+TAB', step, -1 }, { 'ENTER', press }, { 'KP_ENTER', press }, { 'SPACE', press },
+  { 'DOWN', beside, 1 }, { 'UP', beside, -1 }, { 'RIGHT', beside, 1 }, { 'LEFT', beside, -1 }, { 'ESC', function() A.leave() end } }
+local bound = {}
+function K.free()
+  for name in pairs(bound) do mp.remove_key_binding(name) end
+  bound = {}
+end
+local function keys()
+  if not page.layer then return end
+  local at, want = on_thing(), {}
+  if not (page.busy and page.busy()) then
+    local picture = top() and top().name == 'video'
+    want.TAB = not (page.taken and page.taken('TAB'))
+    want['Shift+TAB'] = not (page.taken and page.taken('Shift+TAB'))
+    if at then
+      local s = set_of(at)
+      want.ENTER, want.KP_ENTER, want.SPACE, want.ESC = true, true, not picture, picture
+      want.UP = s ~= nil or in_menu(at)
+      want.LEFT = s ~= nil and at.role ~= 'r' and not picture
+    else want.UP = K.used and top() and top().name == 'menu' end
+    want.DOWN, want.RIGHT = want.UP, want.LEFT
+  end
+  for _, k in ipairs(KEYS) do
+    local name = 'reader-' .. k[1]
+    if want[k[1]] and not bound[name] then
+      bound[name] = true
+      mp.add_forced_key_binding(k[1], name, function() K.when_awake(function() k[2](k[3]) end) end, { repeatable = k[3] ~= nil })
+    elseif bound[name] and not want[k[1]] then
+      bound[name] = nil
+      mp.remove_key_binding(name)
+    end
+  end
+end
+
+-- The keyboard is on no thing any more, but on the window: Esc, or a click with the mouse.
+function A.leave()
+  if not K.used then return end
+  K.used, K.into = false, nil
+  for _, l in ipairs(K.layers) do l.key = nil end
+  keys()
+  if A.on then again() end
+end
+-- A part of the page opened: the next Tab goes into it. Its things' keys begin with `key`.
+function A.into(key) K.into = key end
+-- It closed: a keyboard that was in it goes to the thing with this key.
+function A.out(key) K.into, K.back = nil, key end
+
+-- After the drawing: which layer is on top, and what the keyboard is on there. A layer that opens begins
+-- without one, and the one below keeps its own until it is on top again.
+function K.settle(over)
+  if not page.layer then return over end
+  local name = page.layer()
+  for i, l in ipairs(K.layers) do
+    if l.name == name then for j = #K.layers, i + 1, -1 do K.layers[j] = nil end end
+  end
+  if not top() or top().name ~= name then K.layers[#K.layers + 1] = { name = name } end
+  if top().key and not on_thing() then top().key = K.back end
+  K.back = nil
+  local at = on_thing()
+  if not at then top().key = nil end
+  keys()
+  return at or over
+end
+
 local function number(key)
   local n = numbers[key]
   if not n then count = count + 1; n = count; numbers[key] = n end
@@ -129,25 +295,26 @@ function A.finish()
     end
   end
   local lines, used = {}, {}
-  told = {}
-  local function add(n, d)
+  told, K.order = {}, {}
+  local function add(n, d, up)
     local key = n.key
     while used[key] do key = key .. '+' end
     used[key] = true
     n.n = number(key)
     told[n.n] = n
+    n.k, n.up, K.order[#K.order + 1] = key, up, n
     local flags = (n.press and 'p' or '') .. (n.dead and 'd' or '') .. (n.away and 'a' or '') .. (n.on == true and 'O' or n.on == false and 'o' or '')
       .. (n.chosen == true and 'C' or n.chosen == false and 'c' or '') .. (n.open == true and 'E' or n.open == false and 'e' or '')
     local x, y, w, h = 0, 0, 0, 0
     if n.w and n.x and not n.away then x, y, w, h = math.floor(n.x), math.floor(n.y), math.ceil(n.w), math.ceil(n.h) end
     lines[#lines + 1] = table.concat({ n.n, d, n.role, flags, x, y, w, h, n.at or 0, n.of or 0, n.value and '=' .. clean(n.value) or '',
       clean((n.more or '') ~= '' and n.name .. ', ' .. n.more or n.name), clean(n.help) }, '\t')
-    for _, k in ipairs(n.kids or {}) do add(k, d + 1) end
+    for _, k in ipairs(n.kids or {}) do add(k, d + 1, n) end
   end
   local over = page.over() -- what lies over everything: a menu, the settings
   local deep = over and 2 or 1
   if over then add(over, 1) end
-  for _, n in ipairs(page.more and page.more(all) or {}) do add(n, deep) end
+  for _, n in ipairs(page.more and page.more(all) or {}) do add(n, deep, over) end
   local open, anon = nil, 0
   for i = from, to do
     local it = all[i]
@@ -155,18 +322,18 @@ function A.finish()
       open = { key = 'g ' .. clean(it.name), role = 'g', name = it.name, kids = {} }
       if (it.help or '') ~= '' then open.kids[1] = { key = 'h ' .. clean(it.name), role = 'x', name = it.help } end
     elseif it.close then
-      if open then add(open, deep) end
+      if open then add(open, deep, over) end
       open = nil
     elseif it.list then
-      add(it.list, deep)
+      add(it.list, deep, over)
     elseif it.node and it.node.bare then
-      for _, n in ipairs(it.node.kids) do add(n, deep) end
+      for _, n in ipairs(it.node.kids) do add(n, deep, over) end
     elseif it.node then
       local n = it.node
       n.name = n.name or table.concat(it.words or {}, ', ')
       n.x, n.y, n.w, n.h, n.away = it.z.x, it.z.y, it.z.w, it.z.h, it.away == true or it.z.w <= 0
       n.mid = it.y + it.h / 2 -- where it would be, cut off or not
-      if open then open.kids[#open.kids + 1] = n else add(n, deep) end
+      if open then open.kids[#open.kids + 1] = n else add(n, deep, over) end
     elseif it.text and not open and not (it.clip and not over) and not (over and it.text == over.name) then
       -- (a named part has its texts already, and a list too: what is left of it is cut off)
       anon = anon + 1
@@ -178,12 +345,13 @@ function A.finish()
         if not t.text or t.x ~= it.x or t.px ~= it.px or t.y <= y or t.y - y >= 1.6 * it.px then break end
         n.name, n.h, y, t.text = n.name .. ' ' .. t.text, n.h + t.y - y, t.y, nil
       end
-      add(n, deep)
+      add(n, deep, over)
     end
   end
   local text = table.concat(lines, '\n')
   if page.told then page.told() end
-  local head = table.concat({ news_n, over and over.n or 0, news }, '\t')
+  local at = K.settle(over)
+  local head = table.concat({ news_n, at and at.n or 0, news }, '\t')
   local whole = head .. '\n' .. text
   if whole ~= sent then
     sent = whole

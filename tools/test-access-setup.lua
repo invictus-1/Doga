@@ -25,6 +25,17 @@ local function look()
   return by, news
 end
 local by = look()
+-- Tab goes through its places, Space and Enter press the one it is on; without Tab, Enter installs as ever
+assert(not bindings['reader-ENTER'], 'Enter was taken before Tab')
+for _ = 1, 20 do
+  if told:match('^%d+\t(%d+)') == by['Desktop shortcut'].n then break end
+  clock = clock + 1; bindings['reader-TAB'](); by = look()
+end
+assert(told:match('^%d+\t(%d+)') == by['Desktop shortcut'].n, 'Tab does not reach it')
+local was = st.desktop
+bindings['reader-SPACE'](); assert(st.desktop ~= was)
+clock = clock + 1; bindings['reader-ENTER'](); assert(st.desktop == was and st.screen == 'welcome')
+by = look()
 assert(by['Install to, C:\\made up\\Doga'])
 assert(by['Desktop shortcut'].role == 'k' and by['Desktop shortcut'].flags == 'pO')
 messages['doga-access-do']('press', by['Desktop shortcut'].n)
