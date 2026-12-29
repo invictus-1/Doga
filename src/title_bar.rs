@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 invictus-1. Additional terms under section 7: see ADDITIONAL-TERMS.md
 
-//! The Windows title bar in the theme's colour. The engine makes the window and lets its bar
-//! follow Windows (white on a light one). Only the bar changes, never what is inside the window.
+//! The Windows title bar in the theme's colour, and Dōga's icon on the window. The engine makes the
+//! window, lets its bar follow Windows (white on a light one) and gives it its own logo. Only the bar
+//! and the icon change, never what is inside the window.
 
 use std::ffi::{c_void, OsStr};
 use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering::SeqCst};
@@ -22,9 +23,16 @@ struct HighContrast {
 #[link(name = "user32")]
 extern "system" {
     fn FindWindowExW(parent: Hwnd, after: Hwnd, cls: *const u16, title: *const u16) -> Hwnd;
+    fn GetSystemMetrics(i: i32) -> i32;
     fn GetWindowThreadProcessId(h: Hwnd, pid: *mut u32) -> u32;
+    fn LoadImageW(inst: *mut c_void, name: *const u16, kind: u32, w: i32, h: i32, flags: u32) -> *mut c_void;
     fn SendMessageTimeoutW(h: Hwnd, m: u32, w: usize, l: isize, flags: u32, timeout: u32, result: *mut usize) -> isize;
     fn SystemParametersInfoW(what: u32, n: u32, p: *mut c_void, flags: u32) -> i32;
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
 }
 
 #[link(name = "dwmapi")]
@@ -100,6 +108,7 @@ fn wait_for_window() {
         if let Some(h) = engine_window() {
             WINDOW.store(h as isize, SeqCst);
             refresh();
+            wear_icon(h);
             // The engine may still be setting the window up. It answers once that is done.
             let mut res = 0;
             unsafe { SendMessageTimeoutW(h, 0, 0, 0, 0, 5000, &mut res) };
@@ -107,6 +116,22 @@ fn wait_for_window() {
             return;
         }
         std::thread::sleep(Duration::from_millis(if t0.elapsed().as_secs() < 2 { 2 } else { 50 }));
+    }
+}
+
+/// Dōga's own icon, large and small. Without it the window has the engine's logo, a play button, wherever
+/// the window itself is asked: Alt+Tab, and taskbars other than Windows' own.
+fn wear_icon(h: Hwnd) {
+    for (which, w, hgt) in [(1, 11, 12), (0, 49, 50)] {
+        // ICON_BIG with SM_CXICON, ICON_SMALL with SM_CXSMICON
+        let mut res = 0;
+        unsafe {
+            // Number 1 in this program (build.rs). LR_SHARED: Windows keeps it as long as Dōga runs.
+            let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, 1, GetSystemMetrics(w), GetSystemMetrics(hgt), 0x8000);
+            if !icon.is_null() {
+                SendMessageTimeoutW(h, 0x80, which, icon as isize, 0, 5000, &mut res); // WM_SETICON
+            }
+        }
     }
 }
 
