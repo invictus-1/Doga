@@ -18,7 +18,7 @@ $big = Join-Path $tmp 'icon-256.png'
 Start-Sleep -Milliseconds 300
 
 $src = [System.Drawing.Image]::FromFile($big)
-$sizes = 256, 128, 64, 48, 32, 24, 16
+$sizes = 256, 128, 96, 72, 64, 48, 40, 36, 32, 24, 20, 16
 $pngs = @()
 foreach ($n in $sizes) {
   $bmp = New-Object System.Drawing.Bitmap $n, $n, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
